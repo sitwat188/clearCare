@@ -3,7 +3,7 @@
  * List connections, connect new, remove
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Typography,
@@ -37,12 +37,27 @@ import {
 } from '@mui/material';
 import SearchIcon from '@mui/icons-material/Search';
 import RefreshIcon from '@mui/icons-material/Refresh';
-import { Link as LinkIcon, Delete as DeleteIcon, Sync as SyncIcon, LocalHospital as HealthIcon } from '@mui/icons-material';
+import {
+  Link as LinkIcon,
+  Delete as DeleteIcon,
+  Sync as SyncIcon,
+  LocalHospital as HealthIcon,
+  CloudDownload as MedplumIcon,
+} from '@mui/icons-material';
 import { format } from 'date-fns';
 import { toast } from 'react-toastify';
 import PageHeader from '../../components/common/PageHeader';
 import { healthConnectionsService } from '../../services/healthConnectionsService';
-import type { HealthConnection } from '../../types/health-connections.types';
+import type {
+  HealthAllergy,
+  HealthCondition,
+  HealthConnection,
+  HealthConnectionSource,
+  HealthEncounter,
+  HealthImmunization,
+  HealthMedication,
+  HealthObservation,
+} from '../../types/health-connections.types';
 import { isUserFacingExportFailure } from '../../types/health-connections.types';
 
 const observationCategoryLabel = (cat: string | undefined): string => {
@@ -54,12 +69,203 @@ const observationCategoryLabel = (cat: string | undefined): string => {
   return cat;
 };
 
-type HealthDataTab = 'observations' | 'medications' | 'conditions' | 'encounters';
+type HealthDataTab = 'observations' | 'medications' | 'conditions' | 'allergies' | 'immunizations' | 'encounters';
+
+/** Value with unit, without repeating the unit when the stored value already includes it (e.g. "98.6 F"). */
+const observationValueLabel = (value: string | undefined, unit: string | undefined): string => {
+  if (!value) return '—';
+  if (!unit || value.trim().endsWith(unit.trim())) return value;
+  return `${value} ${unit}`;
+};
+
+const formatDate = (iso: string | undefined): string => (iso ? format(new Date(iso), 'MMM d, yyyy') : '—');
 
 const filterBySearch = <T,>(items: T[], getSearchText: (item: T) => string, search: string): T[] => {
   if (!search.trim()) return items;
   const q = search.trim().toLowerCase();
   return items.filter((item) => getSearchText(item).toLowerCase().includes(q));
+};
+
+/** Newest first; records without a date go last. Returns a new array. */
+const sortByDateDesc = <T,>(items: T[], getDate: (item: T) => string | undefined): T[] => {
+  const time = (item: T) => {
+    const d = getDate(item);
+    const t = d ? new Date(d).getTime() : NaN;
+    return Number.isNaN(t) ? -Infinity : t;
+  };
+  return [...items].sort((a, b) => time(b) - time(a));
+};
+
+const sourceTypeLabel = (source: HealthConnectionSource | undefined): string => {
+  if (source === 'epic') return 'Epic MyChart';
+  if (source === 'medplum') return 'Medplum';
+  return 'Fasten';
+};
+
+const connectionName = (c: { sourceName?: string }): string => c.sourceName ?? 'Health record';
+
+type SourcedRecord = { id: string; connectionId: string; sourceName?: string };
+
+interface ColumnDef<T> {
+  header: string;
+  render: (item: T) => ReactNode;
+}
+
+interface SourceGroup<T> {
+  key: string;
+  name: string;
+  connection?: HealthConnection;
+  items: T[];
+}
+
+/** Groups records by the connection they came from, in the order connections are listed. */
+const groupBySource = <T extends SourcedRecord>(items: T[], connections: HealthConnection[]): SourceGroup<T>[] => {
+  const byConnection = new Map<string, T[]>();
+  for (const item of items) {
+    const list = byConnection.get(item.connectionId);
+    if (list) list.push(item);
+    else byConnection.set(item.connectionId, [item]);
+  }
+  const groups: SourceGroup<T>[] = connections
+    .filter((c) => byConnection.has(c.id))
+    .map((c) => ({ key: c.id, name: connectionName(c), connection: c, items: byConnection.get(c.id)! }));
+  // Records whose connection is no longer in the list (e.g. removed while the data query was cached).
+  for (const [id, list] of byConnection) {
+    if (!connections.some((c) => c.id === id)) groups.push({ key: id, name: connectionName(list[0] ?? {}), items: list });
+  }
+  return groups;
+};
+
+const statusChip = (label: string | undefined, color: 'success' | 'warning' | 'error' | 'default') =>
+  label ? (
+    <Chip label={label} size="small" color={color} variant="outlined" sx={{ height: 20, fontSize: '0.7rem' }} />
+  ) : (
+    '—'
+  );
+
+const OBSERVATION_COLUMNS: ColumnDef<HealthObservation>[] = [
+  { header: 'Name', render: (o) => o.display || o.code || '—' },
+  { header: 'Category', render: (o) => observationCategoryLabel(o.category) },
+  { header: 'Value', render: (o) => observationValueLabel(o.value, o.unit) },
+  { header: 'Date', render: (o) => formatDate(o.effectiveAt) },
+];
+
+const MEDICATION_COLUMNS: ColumnDef<HealthMedication>[] = [
+  { header: 'Name', render: (m) => m.name || '—' },
+  { header: 'Dosage', render: (m) => m.dosage ?? '—' },
+  {
+    header: 'Status',
+    render: (m) => statusChip(m.status, m.status?.toLowerCase() === 'active' ? 'success' : 'default'),
+  },
+  { header: 'Prescribed', render: (m) => formatDate(m.prescribedAt) },
+];
+
+const CONDITION_COLUMNS: ColumnDef<HealthCondition>[] = [
+  { header: 'Condition', render: (c) => c.display || c.code || '—' },
+  {
+    header: 'Status',
+    render: (c) => statusChip(c.clinicalStatus, c.clinicalStatus?.toLowerCase() === 'active' ? 'warning' : 'default'),
+  },
+  { header: 'Onset', render: (c) => formatDate(c.onsetAt) },
+];
+
+const ALLERGY_COLUMNS: ColumnDef<HealthAllergy>[] = [
+  { header: 'Substance', render: (a) => a.substance || a.code || '—' },
+  { header: 'Reaction', render: (a) => a.reaction || '—' },
+  {
+    header: 'Criticality',
+    render: (a) => statusChip(a.criticality, a.criticality?.toLowerCase() === 'high' ? 'error' : 'default'),
+  },
+  { header: 'Status', render: (a) => a.clinicalStatus || '—' },
+  { header: 'Recorded', render: (a) => formatDate(a.recordedAt) },
+];
+
+const IMMUNIZATION_COLUMNS: ColumnDef<HealthImmunization>[] = [
+  { header: 'Vaccine', render: (i) => i.vaccine || i.code || '—' },
+  { header: 'Date', render: (i) => formatDate(i.occurrenceAt) },
+  { header: 'Dose', render: (i) => i.doseNumber || '—' },
+  { header: 'Status', render: (i) => i.status || '—' },
+];
+
+const ENCOUNTER_COLUMNS: ColumnDef<HealthEncounter>[] = [
+  { header: 'Reason / Type', render: (e) => e.reasonText || e.serviceType || e.type || 'Visit' },
+  { header: 'Start', render: (e) => formatDate(e.periodStart) },
+  { header: 'End', render: (e) => formatDate(e.periodEnd) },
+];
+
+const RecordTable = <T extends SourcedRecord>({ items, columns }: { items: T[]; columns: ColumnDef<T>[] }) => (
+  <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 1, maxHeight: 440 }}>
+    <Table size="small" stickyHeader>
+      <TableHead>
+        <TableRow>
+          {columns.map((col) => (
+            <TableCell key={col.header} sx={{ fontWeight: 600 }}>
+              {col.header}
+            </TableCell>
+          ))}
+        </TableRow>
+      </TableHead>
+      <TableBody>
+        {items.map((item) => (
+          <TableRow key={item.id} hover>
+            {columns.map((col) => (
+              <TableCell key={col.header}>{col.render(item)}</TableCell>
+            ))}
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  </TableContainer>
+);
+
+/**
+ * One table per connection, each under a header naming where the records came from.
+ * With a single source selected, the header is skipped and only its table is shown.
+ */
+const RecordsBySource = <T extends SourcedRecord>({
+  items,
+  columns,
+  connections,
+  grouped,
+  emptyText,
+}: {
+  items: T[];
+  columns: ColumnDef<T>[];
+  connections: HealthConnection[];
+  grouped: boolean;
+  emptyText: string;
+}) => {
+  if (items.length === 0) {
+    return (
+      <Paper variant="outlined" sx={{ p: 2, borderRadius: 1 }}>
+        <Typography variant="body2" color="text.secondary">
+          {emptyText}
+        </Typography>
+      </Paper>
+    );
+  }
+  if (!grouped) return <RecordTable items={items} columns={columns} />;
+  return (
+    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+      {groupBySource(items, connections).map((group) => (
+        <Box key={group.key}>
+          <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1, mb: 1 }}>
+            <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+              {group.name}
+            </Typography>
+            {group.connection && (
+              <Chip label={sourceTypeLabel(group.connection.source)} size="small" variant="outlined" />
+            )}
+            <Typography variant="body2" color="text.secondary">
+              {group.items.length} record{group.items.length === 1 ? '' : 's'}
+              {group.connection?.lastSyncedAt && ` · Last synced ${formatDate(group.connection.lastSyncedAt)}`}
+            </Typography>
+          </Box>
+          <RecordTable items={group.items} columns={columns} />
+        </Box>
+      ))}
+    </Box>
+  );
 };
 
 const HealthConnectionsPage = () => {
@@ -68,6 +274,8 @@ const HealthConnectionsPage = () => {
   const [connectSuccess, setConnectSuccess] = useState<string | null>(null);
   const [connectInfo, setConnectInfo] = useState<string | null>(null);
   const [openStitch, setOpenStitch] = useState(false);
+  const [openEpicConsent, setOpenEpicConsent] = useState(false);
+  const [epicStarting, setEpicStarting] = useState(false);
   const stitchWrapperRef = useRef<HTMLDivElement | null>(null);
   const [healthDataTab, setHealthDataTab] = useState<HealthDataTab>('observations');
   const [healthDataSearch, setHealthDataSearch] = useState('');
@@ -106,6 +314,41 @@ const HealthConnectionsPage = () => {
     },
   });
 
+  /** Medplum: the backend reads this patient's linked Medplum record and replaces previously imported Medplum data. */
+  const importMedplumMutation = useMutation({
+    mutationFn: () => healthConnectionsService.importFromMedplum(),
+    onMutate: () => {
+      setConnectError(null);
+      setConnectSuccess(null);
+      setConnectInfo(null);
+    },
+    onSuccess: (result) => {
+      queryClient.invalidateQueries({ queryKey: ['health-connections-me'] });
+      queryClient.invalidateQueries({ queryKey: ['health-data-me'] });
+      const total = Object.values(result.counts).reduce((sum, n) => sum + n, 0);
+      const notes = [
+        result.unavailable.length ? `Not available from Medplum: ${result.unavailable.join(', ')}.` : '',
+        result.partial.length ? `Only the most recent records were imported for: ${result.partial.join(', ')}.` : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      if (total === 0) {
+        setConnectInfo(`No clinical records were found in Medplum.${notes ? ` ${notes}` : ''}`);
+      } else {
+        setConnectSuccess(
+          `Imported ${total} record${total === 1 ? '' : 's'} from Medplum.${notes ? ` ${notes}` : ''}`,
+        );
+      }
+    },
+    onError: (err: unknown) => {
+      // A failed import marks the connection; refresh so its status chip is current.
+      queryClient.invalidateQueries({ queryKey: ['health-connections-me'] });
+      const response = (err as { response?: { data?: { message?: unknown } } })?.response;
+      const apiMessage = typeof response?.data?.message === 'string' ? response.data.message : '';
+      setConnectError(apiMessage || 'Could not import from Medplum. Please try again.');
+    },
+  });
+
   const { data: healthData, isLoading: healthDataLoading, refetch: refetchHealthData, isRefetching: healthDataRefetching } = useQuery({
     queryKey: ['health-data-me'],
     queryFn: () => healthConnectionsService.getMyHealthData(),
@@ -113,7 +356,14 @@ const HealthConnectionsPage = () => {
     refetchInterval: false,
   });
 
-  const hasAnyHealthData = healthData && (healthData.observations.length > 0 || healthData.medications.length > 0 || healthData.conditions.length > 0 || healthData.encounters.length > 0);
+  const hasAnyHealthData =
+    healthData &&
+    (healthData.observations.length > 0 ||
+      healthData.medications.length > 0 ||
+      healthData.conditions.length > 0 ||
+      healthData.encounters.length > 0 ||
+      healthData.allergies.length > 0 ||
+      healthData.immunizations.length > 0);
   const showHealthDataLoading = healthDataLoading || healthDataRefetching;
 
   useEffect(() => {
@@ -136,33 +386,95 @@ const HealthConnectionsPage = () => {
     if (!healthData?.observations) return [];
     let list = healthData.observations;
     if (healthDataConnectionId) list = list.filter((o) => o.connectionId === healthDataConnectionId);
-    return filterBySearch(list, (o) => [o.display, o.code, o.value].filter(Boolean).join(' '), healthDataSearch);
+    const matched = filterBySearch(list, (o) => [o.display, o.code, o.value].filter(Boolean).join(' '), healthDataSearch);
+    return sortByDateDesc(matched, (o) => o.effectiveAt);
   }, [healthData?.observations, healthDataConnectionId, healthDataSearch]);
 
   const filteredMedications = useMemo(() => {
     if (!healthData?.medications) return [];
     let list = healthData.medications;
     if (healthDataConnectionId) list = list.filter((m) => m.connectionId === healthDataConnectionId);
-    return filterBySearch(list, (m) => [m.name, m.dosage].filter(Boolean).join(' '), healthDataSearch);
+    const matched = filterBySearch(list, (m) => [m.name, m.dosage].filter(Boolean).join(' '), healthDataSearch);
+    return sortByDateDesc(matched, (m) => m.prescribedAt);
   }, [healthData?.medications, healthDataConnectionId, healthDataSearch]);
 
   const filteredConditions = useMemo(() => {
     if (!healthData?.conditions) return [];
     let list = healthData.conditions;
     if (healthDataConnectionId) list = list.filter((c) => c.connectionId === healthDataConnectionId);
-    return filterBySearch(list, (c) => [c.display, c.code].filter(Boolean).join(' '), healthDataSearch);
+    const matched = filterBySearch(list, (c) => [c.display, c.code].filter(Boolean).join(' '), healthDataSearch);
+    return sortByDateDesc(matched, (c) => c.onsetAt);
   }, [healthData?.conditions, healthDataConnectionId, healthDataSearch]);
 
   const filteredEncounters = useMemo(() => {
     if (!healthData?.encounters) return [];
     let list = healthData.encounters;
     if (healthDataConnectionId) list = list.filter((e) => e.connectionId === healthDataConnectionId);
-    return filterBySearch(
+    const matched = filterBySearch(
       list,
       (e) => [e.reasonText, e.serviceType, e.type].filter(Boolean).join(' '),
       healthDataSearch,
     );
+    return sortByDateDesc(matched, (e) => e.periodStart);
   }, [healthData?.encounters, healthDataConnectionId, healthDataSearch]);
+
+  const filteredAllergies = useMemo(() => {
+    if (!healthData?.allergies) return [];
+    let list = healthData.allergies;
+    if (healthDataConnectionId) list = list.filter((a) => a.connectionId === healthDataConnectionId);
+    const matched = filterBySearch(list, (a) => [a.substance, a.code, a.reaction].filter(Boolean).join(' '), healthDataSearch);
+    return sortByDateDesc(matched, (a) => a.recordedAt);
+  }, [healthData?.allergies, healthDataConnectionId, healthDataSearch]);
+
+  const filteredImmunizations = useMemo(() => {
+    if (!healthData?.immunizations) return [];
+    let list = healthData.immunizations;
+    if (healthDataConnectionId) list = list.filter((i) => i.connectionId === healthDataConnectionId);
+    const matched = filterBySearch(list, (i) => [i.vaccine, i.code].filter(Boolean).join(' '), healthDataSearch);
+    return sortByDateDesc(matched, (i) => i.occurrenceAt);
+  }, [healthData?.immunizations, healthDataConnectionId, healthDataSearch]);
+
+  /** Total records per connection across all categories, for the source chips. */
+  const recordCountByConnection = useMemo(() => {
+    const counts = new Map<string, number>();
+    if (!healthData) return counts;
+    const all: SourcedRecord[] = [
+      ...healthData.observations,
+      ...healthData.medications,
+      ...healthData.conditions,
+      ...healthData.allergies,
+      ...healthData.immunizations,
+      ...healthData.encounters,
+    ];
+    for (const r of all) counts.set(r.connectionId, (counts.get(r.connectionId) ?? 0) + 1);
+    return counts;
+  }, [healthData]);
+  const totalRecordCount = useMemo(
+    () => [...recordCountByConnection.values()].reduce((sum, n) => sum + n, 0),
+    [recordCountByConnection],
+  );
+  const groupBySourceView = !healthDataConnectionId;
+
+  /** Epic MyChart: get the sign-in URL and leave in the same tab (the login session is per tab). */
+  const startEpicSignIn = async () => {
+    setConnectError(null);
+    setEpicStarting(true);
+    try {
+      const url = await healthConnectionsService.getEpicAuthorizeUrl();
+      window.location.assign(url);
+    } catch (err: unknown) {
+      setEpicStarting(false);
+      setOpenEpicConsent(false);
+      const response = (err as { response?: { data?: { message?: unknown } } })?.response;
+      const apiMessage = typeof response?.data?.message === 'string' ? response.data.message : '';
+      setConnectError(apiMessage || 'Could not start MyChart sign-in. Please try again.');
+    }
+  };
+
+  const handleConnectEpic = () => {
+    setConnectError(null);
+    setOpenEpicConsent(true);
+  };
 
   const handleConnect = () => {
     setConnectError(null);
@@ -308,14 +620,27 @@ const HealthConnectionsPage = () => {
             <Typography variant="h6" sx={{ fontWeight: 700 }}>
               Your connected sources
             </Typography>
-            <Button
-              variant="contained"
-              startIcon={<LinkIcon />}
-              onClick={handleConnect}
-              disabled={addConnectionMutation.isPending}
-            >
-              Connect a health record
-            </Button>
+            <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
+              <Button variant="outlined" startIcon={<HealthIcon />} onClick={handleConnectEpic} disabled={epicStarting}>
+                Connect Epic MyChart
+              </Button>
+              <Button
+                variant="outlined"
+                startIcon={importMedplumMutation.isPending ? <CircularProgress size={16} /> : <MedplumIcon />}
+                onClick={() => importMedplumMutation.mutate()}
+                disabled={importMedplumMutation.isPending}
+              >
+                {importMedplumMutation.isPending ? 'Importing…' : 'Import from Medplum'}
+              </Button>
+              <Button
+                variant="contained"
+                startIcon={<LinkIcon />}
+                onClick={handleConnect}
+                disabled={addConnectionMutation.isPending}
+              >
+                Connect a health record
+              </Button>
+            </Box>
           </Box>
         </CardContent>
       </Card>
@@ -348,14 +673,27 @@ const HealthConnectionsPage = () => {
               <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
                 Connect your hospital or clinic to share your health records with your provider.
               </Typography>
-              <Button
-                variant="contained"
-                startIcon={<LinkIcon />}
-                onClick={handleConnect}
-                disabled={addConnectionMutation.isPending}
-              >
-                Connect a health record
-              </Button>
+              <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, justifyContent: 'center' }}>
+                <Button variant="outlined" startIcon={<HealthIcon />} onClick={handleConnectEpic} disabled={epicStarting}>
+                  Connect Epic MyChart
+                </Button>
+                <Button
+                  variant="outlined"
+                  startIcon={importMedplumMutation.isPending ? <CircularProgress size={16} /> : <MedplumIcon />}
+                  onClick={() => importMedplumMutation.mutate()}
+                  disabled={importMedplumMutation.isPending}
+                >
+                  {importMedplumMutation.isPending ? 'Importing…' : 'Import from Medplum'}
+                </Button>
+                <Button
+                  variant="contained"
+                  startIcon={<LinkIcon />}
+                  onClick={handleConnect}
+                  disabled={addConnectionMutation.isPending}
+                >
+                  Connect a health record
+                </Button>
+              </Box>
             </Box>
           </CardContent>
         </Card>
@@ -384,7 +722,7 @@ const HealthConnectionsPage = () => {
                       )}
                       {isUserFacingExportFailure(conn.lastExportFailureReason) && (
                         <Typography component="span" variant="caption" color="error" display="block" sx={{ mt: 0.5 }}>
-                          Export failed: {conn.lastExportFailureReason}
+                          {conn.source === 'medplum' ? 'Import failed' : 'Export failed'}: {conn.lastExportFailureReason}
                         </Typography>
                       )}
                     </>
@@ -402,8 +740,14 @@ const HealthConnectionsPage = () => {
                     mt: { xs: 1, sm: 0 },
                   }}
                 >
+                  {conn.source === 'epic' && <Chip label="Epic MyChart" size="small" variant="outlined" />}
+                  {conn.source === 'medplum' && <Chip label="Medplum" size="small" variant="outlined" />}
                   {isUserFacingExportFailure(conn.lastExportFailureReason) ? (
-                    <Chip label="Export failed" size="small" color="error" />
+                    <Chip
+                      label={conn.source === 'medplum' ? 'Import failed' : 'Export failed'}
+                      size="small"
+                      color="error"
+                    />
                   ) : conn.lastSyncedAt ? (
                     <Chip label="Synced" size="small" color="success" />
                   ) : (
@@ -411,11 +755,29 @@ const HealthConnectionsPage = () => {
                   )}
                   <IconButton
                     aria-label="Sync"
-                    onClick={() => syncMutation.mutate(conn.orgConnectionId)}
-                    disabled={syncMutation.isPending}
+                    onClick={() => {
+                      // Epic has no stored token: refreshing means signing in to MyChart again.
+                      if (conn.source === 'epic') void startEpicSignIn();
+                      // Medplum: refreshing means importing again (no Fasten export).
+                      else if (conn.source === 'medplum') importMedplumMutation.mutate();
+                      else syncMutation.mutate(conn.orgConnectionId);
+                    }}
+                    disabled={
+                      conn.source === 'epic'
+                        ? epicStarting
+                        : conn.source === 'medplum'
+                          ? importMedplumMutation.isPending
+                          : syncMutation.isPending
+                    }
                     color="primary"
                     size="small"
-                    title="Sync data from this source"
+                    title={
+                      conn.source === 'epic'
+                        ? 'Sign in to MyChart to refresh'
+                        : conn.source === 'medplum'
+                          ? 'Import from Medplum again'
+                          : 'Sync data from this source'
+                    }
                   >
                     <SyncIcon />
                   </IconButton>
@@ -477,22 +839,30 @@ const HealthConnectionsPage = () => {
                     }}
                     sx={{ minWidth: 200 }}
                   />
-                  <TextField
-                    select
-                    size="small"
-                    label="Organization"
-                    value={healthDataConnectionId}
-                    onChange={(e) => setHealthDataConnectionId(e.target.value)}
-                    SelectProps={{ native: true }}
-                    sx={{ minWidth: 180 }}
-                  >
-                    <option value="">All organizations</option>
-                    {connections.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.sourceName ?? 'Health record'}
-                      </option>
-                    ))}
-                  </TextField>
+                </Box>
+                <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, alignItems: 'center' }}>
+                  <Typography variant="body2" color="text.secondary" sx={{ mr: 0.5 }}>
+                    Source:
+                  </Typography>
+                  <Chip
+                    label={`All sources (${totalRecordCount})`}
+                    color={groupBySourceView ? 'primary' : 'default'}
+                    variant={groupBySourceView ? 'filled' : 'outlined'}
+                    onClick={() => setHealthDataConnectionId('')}
+                  />
+                  {connections.map((c) => {
+                    const selected = healthDataConnectionId === c.id;
+                    return (
+                      <Chip
+                        key={c.id}
+                        label={`${connectionName(c)} (${recordCountByConnection.get(c.id) ?? 0})`}
+                        color={selected ? 'primary' : 'default'}
+                        variant={selected ? 'filled' : 'outlined'}
+                        onClick={() => setHealthDataConnectionId(c.id)}
+                        title={sourceTypeLabel(c.source)}
+                      />
+                    );
+                  })}
                 </Box>
                 <Tabs
                   value={healthDataTab}
@@ -502,136 +872,71 @@ const HealthConnectionsPage = () => {
                   <Tab label={`Labs & Vitals (${filteredObservations.length})`} value="observations" />
                   <Tab label={`Medications (${filteredMedications.length})`} value="medications" />
                   <Tab label={`Conditions (${filteredConditions.length})`} value="conditions" />
+                  <Tab label={`Allergies (${filteredAllergies.length})`} value="allergies" />
+                  <Tab label={`Immunizations (${filteredImmunizations.length})`} value="immunizations" />
                   <Tab label={`Encounters (${filteredEncounters.length})`} value="encounters" />
                 </Tabs>
                 {healthDataTab === 'observations' && (
-                  <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 1 }}>
-                    <Table size="small" stickyHeader>
-                      <TableHead>
-                        <TableRow>
-                          <TableCell sx={{ fontWeight: 600 }}>Name</TableCell>
-                          <TableCell sx={{ fontWeight: 600 }}>Category</TableCell>
-                          <TableCell sx={{ fontWeight: 600 }}>Value</TableCell>
-                          <TableCell sx={{ fontWeight: 600 }}>Date</TableCell>
-                          <TableCell sx={{ fontWeight: 600 }}>Organization</TableCell>
-                        </TableRow>
-                      </TableHead>
-                      <TableBody>
-                        {filteredObservations.map((o) => (
-                          <TableRow key={o.id} hover>
-                            <TableCell>{o.display || o.code || '—'}</TableCell>
-                            <TableCell>{observationCategoryLabel(o.category)}</TableCell>
-                            <TableCell>{o.value ? (o.unit ? `${o.value} ${o.unit}` : o.value) : '—'}</TableCell>
-                            <TableCell>{o.effectiveAt ? format(new Date(o.effectiveAt), 'MMM d, yyyy') : '—'}</TableCell>
-                            <TableCell sx={{ color: 'text.secondary' }}>{o.sourceName ?? 'Health record'}</TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  </TableContainer>
+                  <RecordsBySource
+                    items={filteredObservations}
+                    columns={OBSERVATION_COLUMNS}
+                    connections={connections}
+                    grouped={groupBySourceView}
+                    emptyText="No labs or vitals recorded."
+                  />
                 )}
                 {healthDataTab === 'medications' && (
-                  <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 1 }}>
-                    <Table size="small" stickyHeader>
-                      <TableHead>
-                        <TableRow>
-                          <TableCell sx={{ fontWeight: 600 }}>Name</TableCell>
-                          <TableCell sx={{ fontWeight: 600 }}>Dosage</TableCell>
-                          <TableCell sx={{ fontWeight: 600 }}>Status</TableCell>
-                          <TableCell sx={{ fontWeight: 600 }}>Prescribed</TableCell>
-                          <TableCell sx={{ fontWeight: 600 }}>Organization</TableCell>
-                        </TableRow>
-                      </TableHead>
-                      <TableBody>
-                        {filteredMedications.map((m) => {
-                          const isActive = m.status?.toLowerCase() === 'active';
-                          return (
-                            <TableRow key={m.id} hover sx={{ opacity: isActive ? 1 : 0.9 }}>
-                              <TableCell>{m.name || '—'}</TableCell>
-                              <TableCell>{m.dosage ?? '—'}</TableCell>
-                              <TableCell>
-                                {m.status && (
-                                  <Chip
-                                    label={m.status}
-                                    size="small"
-                                    color={isActive ? 'success' : 'default'}
-                                    variant="outlined"
-                                    sx={{ height: 20, fontSize: '0.7rem' }}
-                                  />
-                                )}
-                              </TableCell>
-                              <TableCell>{m.prescribedAt ? format(new Date(m.prescribedAt), 'MMM d, yyyy') : '—'}</TableCell>
-                              <TableCell sx={{ color: 'text.secondary' }}>{m.sourceName ?? 'Health record'}</TableCell>
-                            </TableRow>
-                          );
-                        })}
-                      </TableBody>
-                    </Table>
-                  </TableContainer>
+                  <RecordsBySource
+                    items={filteredMedications}
+                    columns={MEDICATION_COLUMNS}
+                    connections={connections}
+                    grouped={groupBySourceView}
+                    emptyText="No medications recorded."
+                  />
                 )}
                 {healthDataTab === 'conditions' && (
-                  <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 1 }}>
-                    <Table size="small" stickyHeader>
-                      <TableHead>
-                        <TableRow>
-                          <TableCell sx={{ fontWeight: 600 }}>Condition</TableCell>
-                          <TableCell sx={{ fontWeight: 600 }}>Status</TableCell>
-                          <TableCell sx={{ fontWeight: 600 }}>Onset</TableCell>
-                          <TableCell sx={{ fontWeight: 600 }}>Organization</TableCell>
-                        </TableRow>
-                      </TableHead>
-                      <TableBody>
-                        {filteredConditions.map((c) => (
-                          <TableRow key={c.id} hover>
-                            <TableCell>{c.display || c.code || '—'}</TableCell>
-                            <TableCell>
-                              {c.clinicalStatus && (
-                                <Chip
-                                  label={c.clinicalStatus}
-                                  size="small"
-                                  color={c.clinicalStatus.toLowerCase() === 'active' ? 'warning' : 'default'}
-                                  variant="outlined"
-                                  sx={{ height: 20, fontSize: '0.7rem' }}
-                                />
-                              )}
-                            </TableCell>
-                            <TableCell>{c.onsetAt ? format(new Date(c.onsetAt), 'MMM d, yyyy') : '—'}</TableCell>
-                            <TableCell sx={{ color: 'text.secondary' }}>{c.sourceName ?? 'Health record'}</TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  </TableContainer>
+                  <RecordsBySource
+                    items={filteredConditions}
+                    columns={CONDITION_COLUMNS}
+                    connections={connections}
+                    grouped={groupBySourceView}
+                    emptyText="No conditions recorded."
+                  />
+                )}
+                {healthDataTab === 'allergies' && (
+                  <RecordsBySource
+                    items={filteredAllergies}
+                    columns={ALLERGY_COLUMNS}
+                    connections={connections}
+                    grouped={groupBySourceView}
+                    emptyText="No allergies recorded."
+                  />
+                )}
+                {healthDataTab === 'immunizations' && (
+                  <RecordsBySource
+                    items={filteredImmunizations}
+                    columns={IMMUNIZATION_COLUMNS}
+                    connections={connections}
+                    grouped={groupBySourceView}
+                    emptyText="No immunizations recorded."
+                  />
                 )}
                 {healthDataTab === 'encounters' && (
-                  <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 1 }}>
-                    <Table size="small" stickyHeader>
-                      <TableHead>
-                        <TableRow>
-                          <TableCell sx={{ fontWeight: 600 }}>Reason / Type</TableCell>
-                          <TableCell sx={{ fontWeight: 600 }}>Start</TableCell>
-                          <TableCell sx={{ fontWeight: 600 }}>End</TableCell>
-                          <TableCell sx={{ fontWeight: 600 }}>Organization</TableCell>
-                        </TableRow>
-                      </TableHead>
-                      <TableBody>
-                        {filteredEncounters.map((e) => (
-                          <TableRow key={e.id} hover>
-                            <TableCell>{e.reasonText || e.serviceType || e.type || 'Visit'}</TableCell>
-                            <TableCell>{e.periodStart ? format(new Date(e.periodStart), 'MMM d, yyyy') : '—'}</TableCell>
-                            <TableCell>{e.periodEnd ? format(new Date(e.periodEnd), 'MMM d, yyyy') : '—'}</TableCell>
-                            <TableCell sx={{ color: 'text.secondary' }}>{e.sourceName ?? 'Health record'}</TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  </TableContainer>
+                  <RecordsBySource
+                    items={filteredEncounters}
+                    columns={ENCOUNTER_COLUMNS}
+                    connections={connections}
+                    grouped={groupBySourceView}
+                    emptyText="No visits recorded."
+                  />
                 )}
               </Box>
             ) : (
               <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 2 }}>
                 <Typography variant="body2" color="text.secondary">
-                  No health data imported yet. After you connect a source, we request your records; data will appear here once the export is ready (usually 1–2 minutes).
+                  {connections.every((c) => c.source === 'medplum')
+                    ? 'No clinical records were found in Medplum. Ask your care team to add your records in Medplum, then import again.'
+                    : 'No health data imported yet. After you connect a source, we request your records; data will appear here once the export is ready (usually 1–2 minutes).'}
                 </Typography>
                 <Button
                   size="small"
@@ -647,6 +952,40 @@ const HealthConnectionsPage = () => {
           </CardContent>
         </Card>
       )}
+
+      <Dialog
+        open={openEpicConsent}
+        onClose={() => !epicStarting && setOpenEpicConsent(false)}
+        maxWidth="sm"
+        fullWidth
+      >
+        <DialogTitle>Connect Epic MyChart</DialogTitle>
+        <DialogContent dividers>
+          <Typography variant="body2" sx={{ mb: 1.5 }}>
+            You&apos;ll sign in to MyChart on Epic&apos;s site and approve access. We&apos;ll then import a copy of your:
+          </Typography>
+          <Typography variant="body2" component="ul" sx={{ mt: 0, mb: 1.5, pl: 3 }}>
+            <li>Labs and vitals</li>
+            <li>Medications, conditions and allergies</li>
+            <li>Immunizations and visits</li>
+          </Typography>
+          <Typography variant="body2" sx={{ mb: 1.5 }}>
+            Your assigned care team in ClearCare+ will be able to see these records. You can remove the connection at
+            any time; its imported records are deleted with it.
+          </Typography>
+          <Typography variant="body2" color="text.secondary">
+            To refresh the records later, use the sync button and sign in to MyChart again.
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setOpenEpicConsent(false)} disabled={epicStarting}>
+            Cancel
+          </Button>
+          <Button variant="contained" onClick={() => void startEpicSignIn()} disabled={epicStarting}>
+            {epicStarting ? 'Opening MyChart…' : 'Continue to MyChart'}
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       <Dialog open={openStitch} onClose={() => setOpenStitch(false)} maxWidth="sm" fullWidth>
         <DialogTitle>Connect a health record</DialogTitle>

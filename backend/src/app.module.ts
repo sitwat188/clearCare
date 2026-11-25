@@ -19,6 +19,7 @@ import { AdminModule } from './admin/admin.module';
 import { AuditModule } from './audit/audit.module';
 import { MedplumModule } from './medplum/medplum.module';
 import { FastenModule } from './fasten/fasten.module';
+import { EpicModule } from './epic/epic.module';
 import { AuditLogInterceptor } from './audit/audit-log.interceptor';
 
 @Module({
@@ -43,6 +44,7 @@ import { AuditLogInterceptor } from './audit/audit-log.interceptor';
     AuditModule,
     MedplumModule,
     FastenModule,
+    EpicModule,
   ],
   controllers: [AppController],
   providers: [

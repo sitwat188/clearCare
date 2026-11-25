@@ -54,7 +54,7 @@ export class FastenWebhookService {
       return;
     }
     const connections = await this.prisma.patientHealthConnection.findMany({
-      where: { orgConnectionId },
+      where: { orgConnectionId, source: 'fasten' }, // never touch Epic (or other) connections from a Fasten webhook
     });
     if (connections.length === 0) {
       this.logger.warn(
@@ -67,7 +67,7 @@ export class FastenWebhookService {
     if (!downloadLinks?.length) {
       this.logger.warn(`EHI export_success missing download_links for ${orgConnectionId}`);
       await this.prisma.patientHealthConnection.updateMany({
-        where: { orgConnectionId },
+        where: { orgConnectionId, source: 'fasten' }, // never touch Epic (or other) connections from a Fasten webhook
         data: {
           lastExportTaskId: data.task_id,
           lastExportFailureReason: 'No download links in webhook',
@@ -83,7 +83,7 @@ export class FastenWebhookService {
       const msg = err instanceof Error ? err.message : String(err);
       this.logger.error(`EHI download failed for ${orgConnectionId}: ${msg}`);
       await this.prisma.patientHealthConnection.updateMany({
-        where: { orgConnectionId },
+        where: { orgConnectionId, source: 'fasten' }, // never touch Epic (or other) connections from a Fasten webhook
         data: {
           lastExportTaskId: data.task_id,
           lastExportFailureReason: msg.slice(0, 500),
@@ -126,7 +126,7 @@ export class FastenWebhookService {
     const reason = data.failure_reason ?? 'unknown';
     this.logger.warn(`EHI export failed: org_connection_id=${orgConnectionId} reason=${reason}`);
     await this.prisma.patientHealthConnection.updateMany({
-      where: { orgConnectionId },
+      where: { orgConnectionId, source: 'fasten' }, // never touch Epic (or other) connections from a Fasten webhook
       data: {
         lastExportTaskId: data.task_id,
         lastExportFailureReason: reason,

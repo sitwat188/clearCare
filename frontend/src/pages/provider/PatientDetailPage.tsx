@@ -33,6 +33,8 @@ import {
   Medication as MedIcon,
   Assignment as ConditionIcon,
   Event as EncounterIcon,
+  WarningAmber as AllergyIcon,
+  Vaccines as ImmunizationIcon,
 } from '@mui/icons-material';
 import { format } from 'date-fns';
 import type { RootState } from '../../store/store';
@@ -41,7 +43,8 @@ import { patientService } from '../../services/patientService';
 import { healthConnectionsService } from '../../services/healthConnectionsService';
 import { ROUTES } from '../../config/routes';
 import PageHeader from '../../components/common/PageHeader';
-import type { HealthObservation } from '../../types/health-connections.types';
+import EpicChartCard from '../../components/epic/EpicChartCard';
+import type { HealthObservation, PatientHealthData } from '../../types/health-connections.types';
 import { isUserFacingExportFailure } from '../../types/health-connections.types';
 
 const observationCategoryLabel = (cat: string | undefined): string => {
@@ -62,6 +65,14 @@ const groupObservationsByCategory = (observations: HealthObservation[]): { label
   }
   return (['Labs', 'Vitals', 'Social history', 'Other'] as const).map((label) => ({ label, items: groups[label] ?? [] })).filter((g) => g.items.length > 0);
 };
+
+const hasHealthRecords = (d: PatientHealthData): boolean =>
+  d.observations.length > 0 ||
+  d.medications.length > 0 ||
+  d.conditions.length > 0 ||
+  d.encounters.length > 0 ||
+  d.allergies.length > 0 ||
+  d.immunizations.length > 0;
 
 const ProviderPatientDetail = () => {
   const { id } = useParams<{ id: string }>();
@@ -90,21 +101,24 @@ const ProviderPatientDetail = () => {
     },
   });
 
+  // Only Fasten exports arrive asynchronously; Epic MyChart and Medplum data are imported synchronously by the patient.
+  const anyFastenExportPending = healthConnections.some(
+    (c) => (c.source ?? 'fasten') === 'fasten' && !c.lastExportFailureReason,
+  );
+
   const { data: healthData, isLoading: healthDataLoading } = useQuery({
     queryKey: ['health-data-patient', id],
     queryFn: () => healthConnectionsService.getHealthDataForPatient(id || ''),
     enabled: !!id && !!patient && healthConnections.length > 0,
     refetchInterval: (query) => {
       const d = query.state.data;
-      const empty = !d || (d.observations.length === 0 && d.medications.length === 0 && d.conditions.length === 0 && d.encounters.length === 0);
-      const anyPending = healthConnections.some((c) => !c.lastExportFailureReason);
-      return !!id && healthConnections.length > 0 && empty && anyPending ? 8_000 : false;
+      const empty = !d || !hasHealthRecords(d);
+      return !!id && empty && anyFastenExportPending ? 8_000 : false;
     },
   });
 
-  const hasAnyHealthData = healthData && (healthData.observations.length > 0 || healthData.medications.length > 0 || healthData.conditions.length > 0 || healthData.encounters.length > 0);
-  const allConnectionsFailedExport = healthConnections.length > 0 && healthConnections.every((c) => c.lastExportFailureReason);
-  const isWaitingForExport = healthConnections.length > 0 && !allConnectionsFailedExport && healthData && !hasAnyHealthData;
+  const hasAnyHealthData = !!healthData && hasHealthRecords(healthData);
+  const isWaitingForExport = anyFastenExportPending && healthData && !hasAnyHealthData;
 
   if (isLoading) {
     return (
@@ -255,7 +269,7 @@ const ProviderPatientDetail = () => {
                             )}
                             {isUserFacingExportFailure(conn.lastExportFailureReason) && (
                               <Typography component="span" variant="caption" color="error" display="block" sx={{ mt: 0.5 }}>
-                                Export failed: {conn.lastExportFailureReason}
+                                {conn.source === 'medplum' ? 'Import failed' : 'Export failed'}: {conn.lastExportFailureReason}
                               </Typography>
                             )}
                           </>
@@ -270,6 +284,15 @@ const ProviderPatientDetail = () => {
                           mt: { xs: 1, sm: 0 },
                         }}
                       >
+                        {conn.source === 'epic' ? (
+                          <Typography variant="caption" color="text.secondary">
+                            Epic MyChart · patient refreshes by signing in to MyChart
+                          </Typography>
+                        ) : conn.source === 'medplum' ? (
+                          <Typography variant="caption" color="text.secondary">
+                            Medplum · patient refreshes by importing again
+                          </Typography>
+                        ) : (
                         <Button
                           size="small"
                           variant="outlined"
@@ -288,6 +311,7 @@ const ProviderPatientDetail = () => {
                         >
                           Request export
                         </Button>
+                        )}
                       </Box>
                     </ListItem>
                   ))}
@@ -295,6 +319,8 @@ const ProviderPatientDetail = () => {
               )}
             </CardContent>
           </Card>
+
+          <EpicChartCard patientId={patient.id} />
 
           {healthConnections.length > 0 && (
             <Card sx={{ mt: 3 }}>
@@ -403,6 +429,71 @@ const ProviderPatientDetail = () => {
                         </List>
                         {healthData.conditions.length > 10 && (
                           <Typography variant="caption" color="text.secondary">+ {healthData.conditions.length - 10} more</Typography>
+                        )}
+                      </Box>
+                    )}
+                    {healthData.allergies.length > 0 && (
+                      <Box>
+                        <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 1, display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                          <AllergyIcon fontSize="small" /> Allergies ({healthData.allergies.length})
+                        </Typography>
+                        <List dense disablePadding sx={{ bgcolor: 'action.hover', borderRadius: 1 }}>
+                          {healthData.allergies.slice(0, 10).map((a) => (
+                            <ListItem key={a.id} sx={{ py: 0.5 }}>
+                              <ListItemText
+                                primary={
+                                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                                    <span>{a.substance || a.code || 'Allergy'}</span>
+                                    {a.criticality && (
+                                      <Chip
+                                        label={a.criticality}
+                                        size="small"
+                                        color={a.criticality.toLowerCase() === 'high' ? 'error' : 'default'}
+                                        variant="outlined"
+                                        sx={{ height: 20, fontSize: '0.7rem' }}
+                                      />
+                                    )}
+                                  </Box>
+                                }
+                                secondary={
+                                  [a.reaction, a.clinicalStatus, a.recordedAt && format(new Date(a.recordedAt), 'MMM d, yyyy'), a.sourceName && `From ${a.sourceName}`]
+                                    .filter(Boolean)
+                                    .join(' · ') || undefined
+                                }
+                                primaryTypographyProps={{ variant: 'body2' }}
+                                secondaryTypographyProps={{ variant: 'caption' }}
+                              />
+                            </ListItem>
+                          ))}
+                        </List>
+                        {healthData.allergies.length > 10 && (
+                          <Typography variant="caption" color="text.secondary">+ {healthData.allergies.length - 10} more</Typography>
+                        )}
+                      </Box>
+                    )}
+                    {healthData.immunizations.length > 0 && (
+                      <Box>
+                        <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 1, display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                          <ImmunizationIcon fontSize="small" /> Immunizations ({healthData.immunizations.length})
+                        </Typography>
+                        <List dense disablePadding sx={{ bgcolor: 'action.hover', borderRadius: 1 }}>
+                          {healthData.immunizations.slice(0, 10).map((i) => (
+                            <ListItem key={i.id} sx={{ py: 0.5 }}>
+                              <ListItemText
+                                primary={i.vaccine || i.code || 'Immunization'}
+                                secondary={
+                                  [i.occurrenceAt && format(new Date(i.occurrenceAt), 'MMM d, yyyy'), i.doseNumber && `Dose ${i.doseNumber}`, i.status, i.sourceName && `From ${i.sourceName}`]
+                                    .filter(Boolean)
+                                    .join(' · ') || undefined
+                                }
+                                primaryTypographyProps={{ variant: 'body2' }}
+                                secondaryTypographyProps={{ variant: 'caption' }}
+                              />
+                            </ListItem>
+                          ))}
+                        </List>
+                        {healthData.immunizations.length > 10 && (
+                          <Typography variant="caption" color="text.secondary">+ {healthData.immunizations.length - 10} more</Typography>
                         )}
                       </Box>
                     )}

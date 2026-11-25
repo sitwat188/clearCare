@@ -100,6 +100,8 @@ const NOT_IDS = new Set([
   'refresh',
   'forgot-password',
   'reset-password',
+  'authorize-url',
+  'callback',
 ]);
 
 function inferResourceId(params: Record<string, unknown> | undefined, path: string): string | undefined {
@@ -152,7 +154,8 @@ export class AuditLogInterceptor implements NestInterceptor {
     const resourceType = inferResourceType(path);
     const resourceId = inferResourceId(req.params, path);
 
-    const isPhiResource = PHI_RESOURCE_TYPES.has(resourceType);
+    // Epic routes carry Epic patient/visit/note ids in their bodies: never store those bodies.
+    const isPhiResource = PHI_RESOURCE_TYPES.has(resourceType) || /\/epic/i.test(path);
     const baseDetails: Record<string, unknown> = {
       method: method.toUpperCase(),
       path,

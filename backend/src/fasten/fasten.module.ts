@@ -13,6 +13,6 @@ import { FastenWebhookController } from './fasten-webhook.controller';
   imports: [ConfigModule, PrismaModule],
   controllers: [HealthConnectionsMeController, HealthConnectionsPatientController, FastenWebhookController],
   providers: [FastenConnectService, HealthConnectionsService, FastenEhiIngestService, FastenWebhookService],
-  exports: [FastenConnectService, HealthConnectionsService],
+  exports: [FastenConnectService, HealthConnectionsService, FastenEhiIngestService],
 })
 export class FastenModule {}

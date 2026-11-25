@@ -3,6 +3,15 @@
  * REST API endpoint definitions. All requests go to the backend.
  */
 
+import type { AxiosRequestConfig } from 'axios';
+import type {
+  EpicConnectionStatus,
+  EpicEncounter,
+  EpicNoteSummary,
+  EpicNoteText,
+  EpicPatientCandidate,
+  EpicSummary,
+} from '../types/epic.types';
 import api from './api';
 import type { ApiResponse, PaginatedResponse } from '../types/api.types';
 import type { User, LoginCredentials } from '../types/auth.types';
@@ -12,7 +21,7 @@ import type { ComplianceRecord, ComplianceMetrics } from '../types/compliance.ty
 import type { Notification } from '../types/notification.types';
 import type { Role, AuditLog, SystemSettings, AdminReport } from '../types/admin.types';
 import type { FhirPatient, FhirBundle, FhirPractitioner, FhirTask } from '../types/medplum.types';
-import type { HealthConnection, AddConnectionResponse, FastenConnectionStatus, FastenEhiExportResponse, PatientHealthData } from '../types/health-connections.types';
+import type { HealthConnection, AddConnectionResponse, FastenConnectionStatus, FastenEhiExportResponse, PatientHealthData, EpicConnectResult, MedplumImportResult } from '../types/health-connections.types';
 import { ProviderTemplate } from '../pages/provider/TemplatesPage';
 
 /**
@@ -21,9 +30,14 @@ import { ProviderTemplate } from '../pages/provider/TemplatesPage';
 const makeApiRequest = async <T>(
   method: 'get' | 'post' | 'put' | 'delete',
   url: string,
-  data?: Record<string, unknown>
+  data?: Record<string, unknown>,
+  config?: AxiosRequestConfig
 ): Promise<ApiResponse<T>> => {
-  const response = await api[method]<ApiResponse<T>>(url, data);
+  // axios: get/delete take (url, config); post/put take (url, data, config).
+  const response =
+    method === 'get' || method === 'delete'
+      ? await api[method]<ApiResponse<T>>(url, config)
+      : await api[method]<ApiResponse<T>>(url, data, config);
   if (!response || !response.data || typeof response.data !== 'object' || !('success' in response.data)) {
     throw new Error(`[API] Unexpected response shape for ${method.toUpperCase()} ${url}`);
   }
@@ -738,6 +752,98 @@ export const healthConnectionsPatientEndpoints = {
 };
 
 // ============================================================================
+// EPIC MYCHART (patient "me" – SMART on FHIR sign-in)
+// ============================================================================
+
+export const epicMyChartEndpoints = {
+  /**
+   * GET /api/v1/patients/me/epic/authorize-url
+   * MyChart sign-in URL to open in the same tab.
+   */
+  getAuthorizeUrl: async (): Promise<ApiResponse<{ url: string }>> => {
+    return makeApiRequest('get', '/patients/me/epic/authorize-url');
+  },
+
+  /**
+   * POST /api/v1/patients/me/epic/callback
+   * Completes sign-in and imports records. Longer timeout: the backend reads the whole record from Epic.
+   */
+  completeConnect: async (code: string, state: string): Promise<ApiResponse<EpicConnectResult>> => {
+    return makeApiRequest('post', '/patients/me/epic/callback', { code, state }, { timeout: 120_000 });
+  },
+};
+
+// ============================================================================
+// MEDPLUM IMPORT (patient "me" – pull own records from Medplum)
+// ============================================================================
+
+export const medplumImportEndpoints = {
+  /**
+   * POST /api/v1/patients/me/medplum/import
+   * Imports the patient's records from Medplum. Longer timeout: the backend reads the whole record, then saves it.
+   */
+  importMyRecords: async (): Promise<ApiResponse<MedplumImportResult>> => {
+    return makeApiRequest('post', '/patients/me/medplum/import', undefined, { timeout: 150_000 });
+  },
+};
+
+// ============================================================================
+// EPIC FOR PROVIDERS (Hyperspace sign-in, patient link, notes)
+// ============================================================================
+
+/** Epic calls that can take a while (the backend allows up to 60s for a note). */
+const EPIC_LONG_TIMEOUT = { timeout: 90_000 };
+
+export const epicClinicianEndpoints = {
+  getStatus: async (): Promise<ApiResponse<EpicConnectionStatus>> =>
+    makeApiRequest('get', '/providers/me/epic/status'),
+
+  getAuthorizeUrl: async (returnTo: string): Promise<ApiResponse<{ url: string }>> =>
+    makeApiRequest('get', `/providers/me/epic/authorize-url?returnTo=${encodeURIComponent(returnTo)}`),
+
+  completeConnect: async (code: string, state: string): Promise<ApiResponse<{ returnTo: string; expiresAt: string }>> =>
+    makeApiRequest('post', '/providers/me/epic/callback', { code, state }, EPIC_LONG_TIMEOUT),
+
+  disconnect: async (): Promise<ApiResponse<{ connected: false }>> =>
+    makeApiRequest('delete', '/providers/me/epic/session'),
+
+  getSummary: async (patientId: string): Promise<ApiResponse<EpicSummary>> =>
+    makeApiRequest('get', `/providers/patients/${patientId}/epic-summary`),
+
+  getCandidates: async (patientId: string): Promise<ApiResponse<EpicPatientCandidate[]>> =>
+    makeApiRequest('get', `/providers/patients/${patientId}/epic-link/candidates`, undefined, EPIC_LONG_TIMEOUT),
+
+  link: async (patientId: string, epicPatientId: string): Promise<ApiResponse<{ epicPatientId: string; linkedAt: string }>> =>
+    makeApiRequest('post', `/providers/patients/${patientId}/epic-link`, { epicPatientId }, EPIC_LONG_TIMEOUT),
+
+  unlink: async (patientId: string): Promise<ApiResponse<{ linked: false }>> =>
+    makeApiRequest('delete', `/providers/patients/${patientId}/epic-link`),
+
+  getEncounters: async (patientId: string): Promise<ApiResponse<EpicEncounter[]>> =>
+    makeApiRequest('get', `/providers/patients/${patientId}/epic-encounters`, undefined, EPIC_LONG_TIMEOUT),
+
+  getNotes: async (patientId: string): Promise<ApiResponse<EpicNoteSummary[]>> =>
+    makeApiRequest('get', `/providers/patients/${patientId}/epic-notes`, undefined, EPIC_LONG_TIMEOUT),
+
+  getNoteText: async (patientId: string, documentReferenceId: string): Promise<ApiResponse<EpicNoteText>> =>
+    makeApiRequest(
+      'get',
+      `/providers/patients/${patientId}/epic-notes/${encodeURIComponent(documentReferenceId)}`,
+      undefined,
+      EPIC_LONG_TIMEOUT,
+    ),
+
+  previewNote: async (instructionId: string): Promise<ApiResponse<{ text: string }>> =>
+    makeApiRequest('get', `/providers/instructions/${instructionId}/epic-note/preview`),
+
+  sendNote: async (instructionId: string, encounterId: string): Promise<ApiResponse<{ exportId: string; state: string }>> =>
+    makeApiRequest('post', `/providers/instructions/${instructionId}/epic-note`, { encounterId }, EPIC_LONG_TIMEOUT),
+
+  resolve: async (instructionId: string): Promise<ApiResponse<{ resolved: number }>> =>
+    makeApiRequest('post', `/providers/instructions/${instructionId}/epic-note/resolve`, undefined, EPIC_LONG_TIMEOUT),
+};
+
+// ============================================================================
 // NOTIFICATION ENDPOINTS (Shared across roles)
 // ============================================================================
 
@@ -787,6 +893,9 @@ export const apiEndpoints = {
   medplum: medplumEndpoints,
   healthConnections: healthConnectionsEndpoints,
   healthConnectionsPatient: healthConnectionsPatientEndpoints,
+  epicMyChart: epicMyChartEndpoints,
+  epicClinician: epicClinicianEndpoints,
+  medplumImport: medplumImportEndpoints,
   notifications: notificationEndpoints,
 };
 

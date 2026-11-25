@@ -7,3 +7,7 @@ dist
 # TypeScript incremental build cache (regenerated on build)
 *.tsbuildinfo
 *.js.map
+# Epic sandbox test scripts: login links and downloaded patient records
+epic-output/
+login-url.txt
+epic-login-url.txt

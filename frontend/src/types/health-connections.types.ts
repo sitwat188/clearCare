@@ -9,9 +9,16 @@ export function isUserFacingExportFailure(reason: string | undefined): reason is
   return Boolean(reason && reason !== EXPORT_REASON_FASTEN_NOT_CONFIGURED);
 }
 
+/**
+ * Where a connection's data comes from. Epic connections refresh by signing in to MyChart again;
+ * Medplum connections refresh by importing from Medplum again.
+ */
+export type HealthConnectionSource = 'fasten' | 'epic' | 'medplum';
+
 export interface HealthConnection {
   id: string;
   orgConnectionId: string;
+  source?: HealthConnectionSource;
   sourceName?: string;
   connectedAt: string;
   lastSyncedAt?: string;
@@ -62,12 +69,59 @@ export interface HealthEncounter {
   periodEnd?: string;
 }
 
+export interface HealthAllergy {
+  id: string;
+  connectionId: string;
+  sourceName?: string;
+  code?: string;
+  substance?: string;
+  clinicalStatus?: string;
+  criticality?: string; // low | high | unable-to-assess
+  reaction?: string; // e.g. "Hives (moderate)"
+  recordedAt?: string;
+}
+
+export interface HealthImmunization {
+  id: string;
+  connectionId: string;
+  sourceName?: string;
+  code?: string; // CVX
+  vaccine?: string;
+  status?: string;
+  occurrenceAt?: string;
+  doseNumber?: string;
+}
+
 export interface PatientHealthData {
   observations: HealthObservation[];
   medications: HealthMedication[];
   conditions: HealthCondition[];
   encounters: HealthEncounter[];
+  allergies: HealthAllergy[];
+  immunizations: HealthImmunization[];
 }
+
+/** Result of completing Epic MyChart sign-in (POST /patients/me/epic/callback). */
+export interface EpicConnectResult {
+  connection: Pick<HealthConnection, 'id' | 'orgConnectionId' | 'source' | 'sourceName' | 'lastSyncedAt'>;
+  counts: {
+    observations: number;
+    medications: number;
+    conditions: number;
+    encounters: number;
+    allergies: number;
+    immunizations: number;
+  };
+  /** Data types the Epic app is not authorized to read. */
+  unavailable: string[];
+  /** Data types Epic shared only partially. */
+  partial: string[];
+  /** MyChart name/date of birth didn't match the profile (import allowed only in sandbox/dev). */
+  identityMismatch: boolean;
+}
+
+/** Result of importing the patient's records from Medplum (POST /patients/me/medplum/import). */
+export type MedplumImportResult = Omit<EpicConnectResult, 'identityMismatch'>;
 
 /** Response from adding a connection; may include EHI export request result. */
 export interface AddConnectionResponse extends HealthConnection {

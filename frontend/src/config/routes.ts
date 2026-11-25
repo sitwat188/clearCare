@@ -21,6 +21,7 @@ export const ROUTES = {
     NOTIFICATIONS: '/patient/notifications',
     HEALTH_CONNECTIONS: '/patient/health-connections',
     HEALTH_CONNECTIONS_CALLBACK: '/patient/health-connections/callback',
+    HEALTH_CONNECTIONS_EPIC_CALLBACK: '/patient/health-connections/epic/callback',
     PROFILE: '/patient/profile',
     SETTINGS: '/patient/settings',
   },
@@ -46,8 +47,9 @@ export const ROUTES = {
     NOTIFICATIONS: '/provider/notifications',
     PROFILE: '/provider/profile',
     SETTINGS: '/provider/settings',
+    EPIC_CALLBACK: '/provider/epic/callback',
   },
-  
+
   // Admin routes
   ADMIN: {
     DASHBOARD: '/admin/dashboard',

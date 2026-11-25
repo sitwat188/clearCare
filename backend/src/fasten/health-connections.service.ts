@@ -57,6 +57,34 @@ interface HealthDataEncounterRow {
   periodEnd: Date | null;
   connection?: { sourceName: string | null; orgConnectionId: string } | null;
 }
+interface HealthDataAllergyRow {
+  id: string;
+  connectionId: string;
+  code: string | null;
+  substance: string | null;
+  clinicalStatus: string | null;
+  criticality: string | null;
+  reaction: string | null;
+  recordedAt: Date | null;
+  connection?: { sourceName: string | null; orgConnectionId: string } | null;
+}
+interface HealthDataImmunizationRow {
+  id: string;
+  connectionId: string;
+  code: string | null;
+  vaccine: string | null;
+  status: string | null;
+  occurrenceAt: Date | null;
+  doseNumber: string | null;
+  connection?: { sourceName: string | null; orgConnectionId: string } | null;
+}
+
+/** Epic connections refresh by the patient signing in to MyChart again; Fasten export/status APIs don't apply. */
+export const EPIC_SOURCE = 'epic';
+const EPIC_REFRESH_MESSAGE = 'This connection refreshes through MyChart sign-in.';
+/** Medplum connections refresh by importing from Medplum again; Fasten export/status APIs don't apply. */
+export const MEDPLUM_SOURCE = 'medplum';
+const MEDPLUM_REFRESH_MESSAGE = 'This connection refreshes by importing from Medplum again.';
 
 /** Prisma delegate subset used for health data queries (avoids unresolved-type lint on this.prisma). */
 interface HealthDataPrismaDelegates {
@@ -150,6 +178,10 @@ export class HealthConnectionsService {
     const trimmed = orgConnectionId.trim();
     if (!trimmed) {
       throw new BadRequestException('orgConnectionId is required');
+    }
+    if (/^(epic|medplum):/i.test(trimmed)) {
+      // Epic and Medplum connections are created only by their own import flows.
+      throw new BadRequestException('Invalid orgConnectionId');
     }
     const existing = await this.prisma.patientHealthConnection.findUnique({
       where: {
@@ -313,6 +345,8 @@ export class HealthConnectionsService {
         );
     if (!connection) throw new NotFoundException('Connection not found');
     await this.ensureCanAccessPatient(connection.patientId, requestingUserId, requestingUserRole);
+    if (connection.source === EPIC_SOURCE) throw new BadRequestException(EPIC_REFRESH_MESSAGE);
+    if (connection.source === MEDPLUM_SOURCE) throw new BadRequestException(MEDPLUM_REFRESH_MESSAGE);
     return this.fasten.getConnectionStatus(connection.orgConnectionId);
   }
 
@@ -358,7 +392,7 @@ export class HealthConnectionsService {
     });
     const connectionIds = connections.map((r) => r.id);
     if (connectionIds.length === 0) {
-      return this.mapHealthDataToResponse([], [], [], []);
+      return this.mapHealthDataToResponse([], [], [], [], [], []);
     }
 
     // Resolve organization name for connections missing sourceName (parallel, non-blocking).
@@ -384,7 +418,7 @@ export class HealthConnectionsService {
     // Fetch by organization (connectionId): all records per connection, then concatenate so every org is represented.
     // Use a high per-connection limit so all records from all organizations are returned.
     const perConn = 2000;
-    const [obsByConn, medByConn, condByConn, encByConn] = await Promise.all([
+    const [obsByConn, medByConn, condByConn, encByConn, allergyByConn, immunizationByConn] = await Promise.all([
       Promise.all(
         connectionIds.map((cid) =>
           this.prisma.patientHealthObservation.findMany({
@@ -425,6 +459,26 @@ export class HealthConnectionsService {
           }),
         ),
       ),
+      Promise.all(
+        connectionIds.map((cid) =>
+          this.prisma.patientHealthAllergy.findMany({
+            where: { connectionId: cid },
+            orderBy: { recordedAt: 'desc' },
+            take: perConn,
+            include: healthDataInclude,
+          }),
+        ),
+      ),
+      Promise.all(
+        connectionIds.map((cid) =>
+          this.prisma.patientHealthImmunization.findMany({
+            where: { connectionId: cid },
+            orderBy: { occurrenceAt: 'desc' },
+            take: perConn,
+            include: healthDataInclude,
+          }),
+        ),
+      ),
     ]);
 
     // Concatenate in connection order (no global re-sort) so each connection's data is present.
@@ -433,11 +487,15 @@ export class HealthConnectionsService {
       HealthDataMedicationRow[],
       HealthDataConditionRow[],
       HealthDataEncounterRow[],
+      HealthDataAllergyRow[],
+      HealthDataImmunizationRow[],
     ] = [
       obsByConn.flat() as HealthDataObservationRow[],
       medByConn.flat() as HealthDataMedicationRow[],
       condByConn.flat() as HealthDataConditionRow[],
       encByConn.flat() as HealthDataEncounterRow[],
+      allergyByConn.flat() as HealthDataAllergyRow[],
+      immunizationByConn.flat() as HealthDataImmunizationRow[],
     ];
 
     const hasAny = byConnection.some((arr) => arr.length > 0);
@@ -467,6 +525,18 @@ export class HealthConnectionsService {
           take: 200,
           include: healthDataInclude,
         }),
+        this.prisma.patientHealthAllergy.findMany({
+          where: { patientId },
+          orderBy: { recordedAt: 'desc' },
+          take: 200,
+          include: healthDataInclude,
+        }),
+        this.prisma.patientHealthImmunization.findMany({
+          where: { patientId },
+          orderBy: { occurrenceAt: 'desc' },
+          take: 200,
+          include: healthDataInclude,
+        }),
       ]);
       const fallbackHasAny = byPatient.some((arr) => arr.length > 0);
       if (fallbackHasAny) {
@@ -475,11 +545,13 @@ export class HealthConnectionsService {
           byPatient[1] as HealthDataMedicationRow[],
           byPatient[2] as HealthDataConditionRow[],
           byPatient[3] as HealthDataEncounterRow[],
+          byPatient[4] as HealthDataAllergyRow[],
+          byPatient[5] as HealthDataImmunizationRow[],
         );
       }
     }
 
-    return this.mapHealthDataToResponse(byConnection[0], byConnection[1], byConnection[2], byConnection[3]);
+    return this.mapHealthDataToResponse(...byConnection);
   }
 
   private mapHealthDataToResponse(
@@ -487,6 +559,8 @@ export class HealthConnectionsService {
     medications: Array<HealthDataMedicationRow>,
     conditions: Array<HealthDataConditionRow>,
     encounters: Array<HealthDataEncounterRow>,
+    allergies: Array<HealthDataAllergyRow>,
+    immunizations: Array<HealthDataImmunizationRow>,
   ) {
     return {
       observations: observations.map((o) => ({
@@ -528,6 +602,27 @@ export class HealthConnectionsService {
         periodStart: e.periodStart?.toISOString() ?? undefined,
         periodEnd: e.periodEnd?.toISOString() ?? undefined,
       })),
+      allergies: allergies.map((a) => ({
+        id: a.id,
+        connectionId: a.connectionId,
+        sourceName: a.connection?.sourceName ?? undefined,
+        code: a.code ?? undefined,
+        substance: a.substance ?? undefined,
+        clinicalStatus: a.clinicalStatus ?? undefined,
+        criticality: a.criticality ?? undefined,
+        reaction: a.reaction ?? undefined,
+        recordedAt: a.recordedAt?.toISOString() ?? undefined,
+      })),
+      immunizations: immunizations.map((i) => ({
+        id: i.id,
+        connectionId: i.connectionId,
+        sourceName: i.connection?.sourceName ?? undefined,
+        code: i.code ?? undefined,
+        vaccine: i.vaccine ?? undefined,
+        status: i.status ?? undefined,
+        occurrenceAt: i.occurrenceAt?.toISOString() ?? undefined,
+        doseNumber: i.doseNumber ?? undefined,
+      })),
     };
   }
 
@@ -540,9 +635,6 @@ export class HealthConnectionsService {
     requestingUserRole: string,
     patientId?: string,
   ) {
-    if (!this.fasten.isConfigured()) {
-      throw new BadRequestException('Health connections are not configured');
-    }
     const trimmed = orgConnectionId.trim();
     const connection = patientId
       ? await this.prisma.patientHealthConnection.findFirst({
@@ -555,6 +647,12 @@ export class HealthConnectionsService {
         );
     if (!connection) throw new NotFoundException('Connection not found');
     await this.ensureCanAccessPatient(connection.patientId, requestingUserId, requestingUserRole);
+    // Checked before Fasten configuration so Epic rows get the right message even when Fasten is not set up.
+    if (connection.source === EPIC_SOURCE) throw new BadRequestException(EPIC_REFRESH_MESSAGE);
+    if (connection.source === MEDPLUM_SOURCE) throw new BadRequestException(MEDPLUM_REFRESH_MESSAGE);
+    if (!this.fasten.isConfigured()) {
+      throw new BadRequestException('Health connections are not configured');
+    }
     return this.fasten.requestEhiExport(connection.orgConnectionId);
   }
 
@@ -594,10 +692,12 @@ export class HealthConnectionsService {
     lastSyncedAt: Date | null;
     lastExportTaskId?: string | null;
     lastExportFailureReason?: string | null;
+    source?: string | null;
   }) {
     return {
       id: row.id,
       orgConnectionId: row.orgConnectionId,
+      source: row.source ?? 'fasten',
       sourceName: row.sourceName ?? undefined,
       connectedAt: row.connectedAt.toISOString(),
       lastSyncedAt: row.lastSyncedAt?.toISOString() ?? undefined,

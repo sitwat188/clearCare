@@ -5,7 +5,8 @@
 // Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
 
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
+  previewFeatures = ["driverAdapters"]
 }
 
 datasource db {
@@ -81,7 +82,7 @@ model UserHistory {
 
   @@index([userId])
   @@index([createdAt])
-  @@index([changedBy])
+  @@index([changedBy])        
   @@map("user_history")
 }
 
@@ -141,6 +142,9 @@ model Patient {
   healthMedications     PatientHealthMedication[]
   healthConditions       PatientHealthCondition[]
   healthEncounters      PatientHealthEncounter[]
+  healthAllergies       PatientHealthAllergy[]
+  healthImmunizations   PatientHealthImmunization[]
+  epicPatientLinks      EpicPatientLink[]
 
   @@index([userId])
   @@index([deletedAt])
@@ -158,12 +162,18 @@ model PatientHealthConnection {
   lastSyncedAt           DateTime? @map("last_synced_at")
   lastExportTaskId       String?  @map("last_export_task_id")
   lastExportFailureReason String? @map("last_export_failure_reason")
+  // "fasten" (Fasten Connect) or "epic" (Epic MyChart, SMART on FHIR). For epic, orgConnectionId is an opaque hash.
+  source                 String   @default("fasten")
+  externalPatientId      String?  @map("external_patient_id") // Epic FHIR Patient id (never exposed to clients)
+  fhirBaseUrl            String?  @map("fhir_base_url")
 
   patient   Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
   observations PatientHealthObservation[]
   medications  PatientHealthMedication[]
   conditions  PatientHealthCondition[]
   encounters  PatientHealthEncounter[]
+  allergies   PatientHealthAllergy[]
+  immunizations PatientHealthImmunization[]
 
   @@unique([patientId, orgConnectionId])
   @@index([patientId])
@@ -255,6 +265,123 @@ model PatientHealthEncounter {
   @@map("patient_health_encounters")
 }
 
+// Imported health data (FHIR AllergyIntolerance), from Fasten or Epic
+model PatientHealthAllergy {
+  id             String    @id @default(uuid())
+  connectionId   String    @map("connection_id")
+  patientId      String    @map("patient_id")
+  fhirId         String?   @map("fhir_id")
+  code           String?
+  substance      String?   // e.g. "Penicillin"
+  clinicalStatus String?   @map("clinical_status")
+  criticality    String?   // low | high | unable-to-assess
+  reaction       String?   // first reaction manifestation (+ severity)
+  recordedAt     DateTime? @map("recorded_at")
+  rawResource    Json?     @map("raw_resource")
+
+  connection PatientHealthConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+  patient    Patient                @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@index([connectionId])
+  @@index([patientId])
+  @@map("patient_health_allergies")
+}
+
+// Imported health data (FHIR Immunization), from Fasten or Epic
+model PatientHealthImmunization {
+  id           String    @id @default(uuid())
+  connectionId String    @map("connection_id")
+  patientId    String    @map("patient_id")
+  fhirId       String?   @map("fhir_id")
+  code         String?   // CVX code
+  vaccine      String?
+  status       String?
+  occurrenceAt DateTime? @map("occurrence_at")
+  doseNumber   String?   @map("dose_number")
+  rawResource  Json?     @map("raw_resource")
+
+  connection PatientHealthConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+  patient    Patient                @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@index([connectionId])
+  @@index([patientId])
+  @@map("patient_health_immunizations")
+}
+
+// Short-lived SMART on FHIR login state for Epic MyChart (single use, ~10 min). No FK: rows are purged.
+model EpicAuthSession {
+  id           String    @id @default(uuid())
+  state        String    @unique
+  codeVerifier String    @map("code_verifier") // Encrypted (EncryptionService)
+  userId       String    @map("user_id")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  expiresAt    DateTime  @map("expires_at")
+  usedAt       DateTime? @map("used_at")
+  // "patient" (MyChart) or "clinician" (Hyperspace): a session can only complete the flow it was created for.
+  purpose      String    @default("patient")
+  // Clinician flow: provider page to return to after sign-in (validated /provider/... path).
+  returnTo     String?   @map("return_to")
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("epic_auth_sessions")
+}
+
+// Provider's Epic (Hyperspace) access token. Short-lived (~1h, no refresh token), encrypted, never sent to the browser.
+model EpicClinicianToken {
+  id          String   @id @default(uuid())
+  userId      String   @unique @map("user_id")
+  accessToken String   @map("access_token") // Encrypted (EncryptionService)
+  scope       String   @default("")
+  fhirBaseUrl String   @map("fhir_base_url")
+  expiresAt   DateTime @map("expires_at")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@index([expiresAt])
+  @@map("epic_clinician_tokens")
+}
+
+// Provider-confirmed link between a ClearCare+ patient and an Epic patient on one Epic FHIR server.
+model EpicPatientLink {
+  id             String   @id @default(uuid())
+  patientId      String   @map("patient_id")
+  fhirBaseUrl    String   @map("fhir_base_url")
+  epicPatientId  String   @map("epic_patient_id")
+  linkedByUserId String   @map("linked_by_user_id")
+  linkedAt       DateTime @default(now()) @map("linked_at")
+
+  patient Patient @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@unique([patientId, fhirBaseUrl])
+  @@map("epic_patient_links")
+}
+
+// One row per push of a care instruction to Epic as a clinical note (DocumentReference).
+// Restrict: this row is the only record that a note exists in the patient's Epic chart.
+model EpicNoteExport {
+  id                  String    @id @default(uuid())
+  instructionId       String    @map("instruction_id")
+  instructionVersion  Int       @map("instruction_version") // display only; freshness uses contentHash
+  action              String    @default("create") // only 'create': Epic refused note update/retract for this app (Step 0)
+  patientId           String    @map("patient_id")
+  fhirBaseUrl         String    @map("fhir_base_url")
+  epicPatientId       String    @map("epic_patient_id")
+  encounterId         String    @map("encounter_id")
+  documentReferenceId String?   @map("document_reference_id")
+  contentHash         String    @map("content_hash") // sha256 of the note text without the reference line
+  status              String // 'pending' | 'done' | 'failed'
+  failureReason       String?   @map("failure_reason") // fixed text / code only (never Epic or exception text)
+  actorUserId         String    @map("actor_user_id")
+  createdAt           DateTime  @default(now()) @map("created_at")
+  completedAt         DateTime? @map("completed_at")
+
+  instruction CareInstruction @relation(fields: [instructionId], references: [id], onDelete: Restrict)
+
+  @@index([instructionId, createdAt])
+  @@index([patientId])
+  @@map("epic_note_exports")
+}
+
 // Junction: patient – provider (many-to-many), normalized from former assignedProviderIds array
 model PatientProvider {
   patientId   String @map("patient_id")
@@ -329,6 +456,7 @@ model CareInstruction {
   acknowledgments    Acknowledgment[]
   instructionHistory InstructionHistory[]
   complianceRecords  ComplianceRecord[]
+  epicNoteExports    EpicNoteExport[]
 
   @@index([providerId])
   @@index([patientId])

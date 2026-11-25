@@ -5,6 +5,7 @@
 
 import { useState, useEffect } from 'react';
 import { useSelector } from 'react-redux';
+import EpicConnectionCard from '../../components/epic/EpicConnectionCard';
 import {
   Box,
   Card,
@@ -458,6 +459,13 @@ const SettingsPage = () => {
             </CardContent>
           </Card>
         </Grid>
+
+        {/* Epic connection (providers only) */}
+        {user?.role === 'provider' && (
+          <Grid item xs={12} md={6}>
+            <EpicConnectionCard />
+          </Grid>
+        )}
 
         {/* Account Information */}
         <Grid item xs={12} md={6}>

@@ -19,6 +19,7 @@ import PatientHistory from './pages/patient/HistoryPage';
 import PatientNotifications from './pages/patient/NotificationsPage';
 import HealthConnectionsPage from './pages/patient/HealthConnectionsPage';
 import HealthConnectionsCallbackPage from './pages/patient/HealthConnectionsCallbackPage';
+import EpicMyChartCallbackPage from './pages/patient/EpicMyChartCallbackPage';
 
 // Shared pages
 import ProfilePage from './pages/shared/ProfilePage';
@@ -28,6 +29,7 @@ import SettingsPage from './pages/shared/SettingsPage';
 import ProviderDashboard from './pages/provider/DashboardPage';
 import ProviderPatients from './pages/provider/PatientsPage';
 import ProviderPatientDetail from './pages/provider/PatientDetailPage';
+import EpicClinicianCallbackPage from './pages/provider/EpicClinicianCallbackPage';
 import CreateInstruction from './pages/provider/CreateInstructionPage';
 import ProviderInstructions from './pages/provider/InstructionsPage';
 import ProviderCompliance from './pages/provider/CompliancePage';
@@ -85,6 +87,7 @@ function App() {
                       <Route path="/patient/notifications" element={<PatientNotifications />} />
                       <Route path="/patient/health-connections" element={<HealthConnectionsPage />} />
                       <Route path="/patient/health-connections/callback" element={<HealthConnectionsCallbackPage />} />
+                      <Route path="/patient/health-connections/epic/callback" element={<EpicMyChartCallbackPage />} />
                       <Route path="/patient/profile" element={<ProfilePage />} />
                       <Route path="/patient/settings" element={<SettingsPage />} />
                     </>
@@ -112,6 +115,7 @@ function App() {
                       <Route path="/provider/notifications" element={<ProviderNotifications />} />
                       <Route path="/provider/profile" element={<ProfilePage />} />
                       <Route path="/provider/settings" element={<SettingsPage />} />
+                      <Route path="/provider/epic/callback" element={<EpicClinicianCallbackPage />} />
                     </>
                   )}
 

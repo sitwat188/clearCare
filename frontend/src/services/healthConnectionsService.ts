@@ -10,6 +10,8 @@ import type {
   FastenConnectionStatus,
   FastenEhiExportResponse,
   PatientHealthData,
+  EpicConnectResult,
+  MedplumImportResult,
 } from '../types/health-connections.types';
 
 const getData = <T>(res: { success: boolean; data: T }): T => res.data;
@@ -74,15 +76,45 @@ export const healthConnectionsService = {
     return getData(res) ?? null;
   },
 
-  /** Patient: get imported health data (observations, medications, conditions, encounters). Filter on the frontend. */
+  /** Patient: get imported health data (labs/vitals, medications, conditions, encounters, allergies, immunizations). Filter on the frontend. */
   getMyHealthData: async (): Promise<PatientHealthData> => {
     const res = await apiEndpoints.healthConnections.getMyHealthData();
-    return getData(res) ?? { observations: [], medications: [], conditions: [], encounters: [] };
+    return normalizeHealthData(getData(res));
   },
 
   /** Provider/Admin: get health data for a patient */
   getHealthDataForPatient: async (patientId: string): Promise<PatientHealthData> => {
     const res = await apiEndpoints.healthConnectionsPatient.getHealthData(patientId);
-    return getData(res) ?? { observations: [], medications: [], conditions: [], encounters: [] };
+    return normalizeHealthData(getData(res));
+  },
+
+  /** Patient: Epic MyChart sign-in URL (open in the same tab so the session survives the redirect). */
+  getEpicAuthorizeUrl: async (): Promise<string> => {
+    const res = await apiEndpoints.epicMyChart.getAuthorizeUrl();
+    return getData(res).url;
+  },
+
+  /** Patient: complete Epic MyChart sign-in with the code/state Epic returned; imports records. */
+  completeEpicConnect: async (code: string, state: string): Promise<EpicConnectResult> => {
+    const res = await apiEndpoints.epicMyChart.completeConnect(code, state);
+    return getData(res);
+  },
+
+  /** Patient: import their own records from Medplum (replaces previously imported Medplum data). */
+  importFromMedplum: async (): Promise<MedplumImportResult> => {
+    const res = await apiEndpoints.medplumImport.importMyRecords();
+    return getData(res);
   },
 };
+
+/** Always return every list, so older responses or empty data never leave a field undefined. */
+function normalizeHealthData(data: Partial<PatientHealthData> | null | undefined): PatientHealthData {
+  return {
+    observations: data?.observations ?? [],
+    medications: data?.medications ?? [],
+    conditions: data?.conditions ?? [],
+    encounters: data?.encounters ?? [],
+    allergies: data?.allergies ?? [],
+    immunizations: data?.immunizations ?? [],
+  };
+}
