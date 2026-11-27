@@ -4,8 +4,14 @@
  * and separates failures that must abort the sync from data types the app is simply not authorized for.
  */
 import { Injectable, Logger } from '@nestjs/common';
+import { NOTE_TEXT_KEY } from '../fasten/fasten-ehi-ingest.service';
+import { EpicApiError, EpicFhirClient, EpicSignInRequiredError } from './epic-fhir-client';
 
 const PAGE_CAP = 50;
+/** Note text is read for the most recent notes only (one Binary request each). */
+const NOTE_TEXT_LIMIT = 25;
+const NOTE_TEXT_DEADLINE_MS = 20_000; // keeps the whole sign-in under the 120s frontend timeout
+const NOTE_TEXT_MAX_CHARS = 20_000;
 const REQUEST_TIMEOUT_MS = 20_000;
 const OVERALL_DEADLINE_MS = 90_000;
 const CONCURRENCY = 4;
@@ -42,6 +48,7 @@ export interface EpicPatientRecords {
 @Injectable()
 export class EpicFhirService {
   private readonly logger = new Logger(EpicFhirService.name);
+  private readonly client = new EpicFhirClient();
 
   async fetchPatientRecords(fhirBaseUrl: string, accessToken: string, patientId: string): Promise<EpicPatientRecords> {
     const id = encodeURIComponent(patientId);
@@ -54,6 +61,12 @@ export class EpicFhirService {
       { key: 'encounters', label: 'Visits', path: `Encounter?patient=${id}`, optional: false },
       { key: 'allergies', label: 'Allergies', path: `AllergyIntolerance?patient=${id}`, optional: true },
       { key: 'immunizations', label: 'Immunizations', path: `Immunization?patient=${id}`, optional: true },
+      {
+        key: 'notes',
+        label: 'Clinical notes',
+        path: `DocumentReference?patient=${id}&category=clinical-note`,
+        optional: true,
+      },
     ];
 
     const deadline = AbortSignal.timeout(OVERALL_DEADLINE_MS);
@@ -81,7 +94,47 @@ export class EpicFhirService {
         resources.push(r);
       }
     });
+    await this.attachNoteTexts(fhirBaseUrl, accessToken, resources);
     return { resources, patient, unavailable, partial };
+  }
+
+  /**
+   * Reads the text of the most recent clinical notes (Binary, same origin only) and attaches it to each
+   * DocumentReference under NOTE_TEXT_KEY for the ingest. Best effort: a note whose text can't be read is
+   * still imported without text, and never fails the sync.
+   */
+  private async attachNoteTexts(fhirBaseUrl: string, accessToken: string, resources: FhirResourceLike[]) {
+    const dateOf = (r: FhirResourceLike) => (typeof r.date === 'string' ? r.date : '');
+    const notes = resources
+      .filter((r) => r.resourceType === 'DocumentReference')
+      .sort((a, b) => dateOf(b).localeCompare(dateOf(a)))
+      .slice(0, NOTE_TEXT_LIMIT);
+    if (notes.length === 0) return;
+    const deadline = AbortSignal.timeout(NOTE_TEXT_DEADLINE_MS);
+    let failed = 0;
+    const reasons = new Set<string>();
+    await this.runWithConcurrency(notes, CONCURRENCY, async (note) => {
+      try {
+        const { text, contentType } = await this.client.getNoteText(fhirBaseUrl, accessToken, note, deadline);
+        if (text) note[NOTE_TEXT_KEY] = text.slice(0, NOTE_TEXT_MAX_CHARS);
+        else reasons.add(`unsupported format ${contentType ?? 'none'}`);
+      } catch (err) {
+        failed++;
+        // Status / error kind only: never note text, ids or tokens.
+        reasons.add(
+          err instanceof EpicSignInRequiredError
+            ? 'HTTP 401'
+            : err instanceof EpicApiError
+              ? `${err.kind}${err.httpStatus ? ` HTTP ${err.httpStatus}` : ''}`
+              : err instanceof Error
+                ? err.name
+                : 'error',
+        );
+      }
+    });
+    if (reasons.size) {
+      this.logger.warn(`Epic notes: text unavailable for ${failed} of ${notes.length} (${[...reasons].join(', ')})`);
+    }
   }
 
   private async runQuery(

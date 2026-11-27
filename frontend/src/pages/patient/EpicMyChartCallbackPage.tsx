@@ -39,6 +39,7 @@ function summarize(result: EpicConnectResult): string {
     `${c.allergies} allergies`,
     `${c.immunizations} immunizations`,
     `${c.encounters} visits`,
+    `${c.notes ?? 0} notes`,
   ];
   return `Imported ${parts.join(', ')}.`;
 }

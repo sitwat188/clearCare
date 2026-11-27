@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { toast } from 'react-toastify';
 import { epicClinicianService, epicErrorMessage } from '../../services/epicClinicianService';
@@ -10,6 +10,16 @@ import { epicClinicianService, epicErrorMessage } from '../../services/epicClini
 export function useEpicSignIn() {
   const location = useLocation();
   const [starting, setStarting] = useState(false);
+
+  // Coming back with the browser's Back button from Epic restores this page from the back/forward cache
+  // with `starting` still true; reset it so the button works again.
+  useEffect(() => {
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) setStarting(false);
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => window.removeEventListener('pageshow', onPageShow);
+  }, []);
 
   const startSignIn = useCallback(
     async (returnTo: string = location.pathname) => {

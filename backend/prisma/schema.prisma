@@ -144,6 +144,7 @@ model Patient {
   healthEncounters      PatientHealthEncounter[]
   healthAllergies       PatientHealthAllergy[]
   healthImmunizations   PatientHealthImmunization[]
+  healthNotes           PatientHealthNote[]
   epicPatientLinks      EpicPatientLink[]
 
   @@index([userId])
@@ -174,6 +175,7 @@ model PatientHealthConnection {
   encounters  PatientHealthEncounter[]
   allergies   PatientHealthAllergy[]
   immunizations PatientHealthImmunization[]
+  notes         PatientHealthNote[]
 
   @@unique([patientId, orgConnectionId])
   @@index([patientId])
@@ -306,6 +308,30 @@ model PatientHealthImmunization {
   @@index([connectionId])
   @@index([patientId])
   @@map("patient_health_immunizations")
+}
+
+// Imported health data (FHIR DocumentReference, clinical notes), from Epic MyChart or Fasten
+model PatientHealthNote {
+  id            String    @id @default(uuid())
+  connectionId  String    @map("connection_id")
+  patientId     String    @map("patient_id")
+  fhirId        String?   @map("fhir_id")
+  title         String?
+  noteType      String?   @map("note_type") // e.g. "Progress note"
+  status        String? // current | superseded | entered-in-error
+  docStatus     String?   @map("doc_status") // preliminary | final | amended
+  author        String?
+  recordedAt    DateTime? @map("recorded_at")
+  text          String? // plain text (reference line removed); null when the format can't be shown
+  fromClearCare Boolean   @default(false) @map("from_clearcare") // sent to Epic by ClearCare+
+  rawResource   Json?     @map("raw_resource")
+
+  connection PatientHealthConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+  patient    Patient                @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@index([connectionId])
+  @@index([patientId])
+  @@map("patient_health_notes")
 }
 
 // Short-lived SMART on FHIR login state for Epic MyChart (single use, ~10 min). No FK: rows are purged.

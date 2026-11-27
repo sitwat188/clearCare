@@ -56,6 +56,7 @@ import type {
   HealthEncounter,
   HealthImmunization,
   HealthMedication,
+  HealthNote,
   HealthObservation,
 } from '../../types/health-connections.types';
 import { isUserFacingExportFailure } from '../../types/health-connections.types';
@@ -69,7 +70,14 @@ const observationCategoryLabel = (cat: string | undefined): string => {
   return cat;
 };
 
-type HealthDataTab = 'observations' | 'medications' | 'conditions' | 'allergies' | 'immunizations' | 'encounters';
+type HealthDataTab =
+  | 'observations'
+  | 'medications'
+  | 'conditions'
+  | 'allergies'
+  | 'immunizations'
+  | 'encounters'
+  | 'notes';
 
 /** Value with unit, without repeating the unit when the stored value already includes it (e.g. "98.6 F"). */
 const observationValueLabel = (value: string | undefined, unit: string | undefined): string => {
@@ -278,6 +286,7 @@ const HealthConnectionsPage = () => {
   const [epicStarting, setEpicStarting] = useState(false);
   const stitchWrapperRef = useRef<HTMLDivElement | null>(null);
   const [healthDataTab, setHealthDataTab] = useState<HealthDataTab>('observations');
+  const [openNote, setOpenNote] = useState<HealthNote | null>(null);
   const [healthDataSearch, setHealthDataSearch] = useState('');
   const [healthDataConnectionId, setHealthDataConnectionId] = useState<string>('');
   const hasSetDefaultSourceRef = useRef(false);
@@ -363,7 +372,8 @@ const HealthConnectionsPage = () => {
       healthData.conditions.length > 0 ||
       healthData.encounters.length > 0 ||
       healthData.allergies.length > 0 ||
-      healthData.immunizations.length > 0);
+      healthData.immunizations.length > 0 ||
+      healthData.notes.length > 0);
   const showHealthDataLoading = healthDataLoading || healthDataRefetching;
 
   useEffect(() => {
@@ -434,6 +444,43 @@ const HealthConnectionsPage = () => {
     return sortByDateDesc(matched, (i) => i.occurrenceAt);
   }, [healthData?.immunizations, healthDataConnectionId, healthDataSearch]);
 
+  const filteredNotes = useMemo(() => {
+    if (!healthData?.notes) return [];
+    let list = healthData.notes;
+    if (healthDataConnectionId) list = list.filter((n) => n.connectionId === healthDataConnectionId);
+    const matched = filterBySearch(
+      list,
+      (n) => [n.title, n.noteType, n.author, n.text].filter(Boolean).join(' '),
+      healthDataSearch,
+    );
+    return sortByDateDesc(matched, (n) => n.recordedAt);
+  }, [healthData?.notes, healthDataConnectionId, healthDataSearch]);
+
+  const noteColumns = useMemo<ColumnDef<HealthNote>[]>(
+    () => [
+      { header: 'Date', render: (n) => formatDate(n.recordedAt) },
+      {
+        header: 'Note',
+        render: (n) => (
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+            <span>{n.title || n.noteType || 'Clinical note'}</span>
+            {n.fromClearCare && <Chip label="From your care team" size="small" color="primary" variant="outlined" />}
+          </Box>
+        ),
+      },
+      { header: 'Author', render: (n) => n.author || '—' },
+      {
+        header: '',
+        render: (n) => (
+          <Button size="small" onClick={() => setOpenNote(n)}>
+            View
+          </Button>
+        ),
+      },
+    ],
+    [],
+  );
+
   /** Total records per connection across all categories, for the source chips. */
   const recordCountByConnection = useMemo(() => {
     const counts = new Map<string, number>();
@@ -445,6 +492,7 @@ const HealthConnectionsPage = () => {
       ...healthData.allergies,
       ...healthData.immunizations,
       ...healthData.encounters,
+      ...healthData.notes,
     ];
     for (const r of all) counts.set(r.connectionId, (counts.get(r.connectionId) ?? 0) + 1);
     return counts;
@@ -875,6 +923,7 @@ const HealthConnectionsPage = () => {
                   <Tab label={`Allergies (${filteredAllergies.length})`} value="allergies" />
                   <Tab label={`Immunizations (${filteredImmunizations.length})`} value="immunizations" />
                   <Tab label={`Encounters (${filteredEncounters.length})`} value="encounters" />
+                  <Tab label={`Notes (${filteredNotes.length})`} value="notes" />
                 </Tabs>
                 {healthDataTab === 'observations' && (
                   <RecordsBySource
@@ -930,6 +979,15 @@ const HealthConnectionsPage = () => {
                     emptyText="No visits recorded."
                   />
                 )}
+                {healthDataTab === 'notes' && (
+                  <RecordsBySource
+                    items={filteredNotes}
+                    columns={noteColumns}
+                    connections={connections}
+                    grouped={groupBySourceView}
+                    emptyText="No clinical notes shared with you yet."
+                  />
+                )}
               </Box>
             ) : (
               <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 2 }}>
@@ -968,6 +1026,7 @@ const HealthConnectionsPage = () => {
             <li>Labs and vitals</li>
             <li>Medications, conditions and allergies</li>
             <li>Immunizations and visits</li>
+            <li>Clinical notes, such as care instructions from your care team</li>
           </Typography>
           <Typography variant="body2" sx={{ mb: 1.5 }}>
             Your assigned care team in ClearCare+ will be able to see these records. You can remove the connection at
@@ -1000,6 +1059,27 @@ const HealthConnectionsPage = () => {
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setOpenStitch(false)}>Close</Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={!!openNote} onClose={() => setOpenNote(null)} maxWidth="md" fullWidth>
+        <DialogTitle>{openNote?.title || openNote?.noteType || 'Clinical note'}</DialogTitle>
+        <DialogContent dividers>
+          <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1.5 }}>
+            {[formatDate(openNote?.recordedAt), openNote?.author, openNote?.sourceName && `From ${openNote.sourceName}`]
+              .filter(Boolean)
+              .join(' · ')}
+          </Typography>
+          {openNote?.text ? (
+            <Typography variant="body2" component="div" sx={{ whiteSpace: 'pre-wrap' }}>
+              {openNote.text}
+            </Typography>
+          ) : (
+            <Alert severity="info">This note can&apos;t be shown here. You can read it in MyChart.</Alert>
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setOpenNote(null)}>Close</Button>
         </DialogActions>
       </Dialog>
     </Box>

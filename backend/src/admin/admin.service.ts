@@ -247,7 +247,7 @@ export class AdminService {
       if (dto.role === 'patient') {
         const patientEnc = this.encryption.encryptFields(
           {
-            dateOfBirth: '1900-01-01',
+            dateOfBirth: dto.dateOfBirth ?? '1900-01-01', // placeholder when the admin doesn't enter one
             medicalRecordNumber: `MRN-${created.id.slice(0, 8).toUpperCase()}`,
           },
           ['dateOfBirth', 'medicalRecordNumber'],

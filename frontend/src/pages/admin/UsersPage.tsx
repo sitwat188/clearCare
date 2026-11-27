@@ -57,7 +57,12 @@ type CreateUserForm = {
   email: string;
   // NOTE: admin user creation is disabled for now (UI disables + submit guard)
   role: 'patient' | 'provider' | 'administrator';
+  /** Patients only, YYYY-MM-DD; optional. Epic linking matches on name + date of birth. */
+  dateOfBirth: string;
 };
+
+const todayIso = () => new Date().toISOString().slice(0, 10);
+const isValidDob = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && v <= todayIso();
 
 const ROLE_PERMISSIONS: Record<CreateUserForm['role'], string[]> = {
   patient: ['read:own-instructions', 'write:own-acknowledgment', 'read:own-compliance', 'read:own-profile', 'write:own-profile'],
@@ -89,6 +94,7 @@ const AdminUsers = () => {
     lastName: '',
     email: '',
     role: 'patient',
+    dateOfBirth: '',
   });
 
   const { data: users, isLoading } = useQuery({
@@ -126,6 +132,23 @@ const AdminUsers = () => {
     },
   });
 
+  const [dateOfBirth, setDateOfBirth] = useState('');
+  useEffect(() => {
+    setDateOfBirth(patient?.dateOfBirth ? patient.dateOfBirth.slice(0, 10) : '');
+  }, [patient]);
+
+  const updateDobMutation = useMutation({
+    mutationFn: (payload: { patientId: string; dateOfBirth: string }) =>
+      adminService.updatePatient(payload.patientId, { dateOfBirth: payload.dateOfBirth }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['admin-patient-by-user', id] });
+      toast.success('Date of birth updated');
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Failed to update date of birth');
+    },
+  });
+
   const providers = useMemo(
     () => users?.filter((u) => u.role === 'provider' && u.status !== 'inactive') ?? [],
     [users],
@@ -160,6 +183,7 @@ const AdminUsers = () => {
         permissions: ROLE_PERMISSIONS[form.role],
         createdAt: new Date().toISOString(),
         organizationId: form.role === 'patient' ? undefined : 'org-1',
+        dateOfBirth: form.role === 'patient' && form.dateOfBirth ? form.dateOfBirth : undefined,
       };
 
       // basic client-side duplicate check (active users only)
@@ -172,7 +196,7 @@ const AdminUsers = () => {
     onSuccess: async (createdUser) => {
       toast.success('User created. An invitation email with a temporary password has been sent. The user must set a new password on first login.');
       setAddDialogOpen(false);
-      setCreateForm({ firstName: '', lastName: '', email: '', role: 'patient' });
+      setCreateForm({ firstName: '', lastName: '', email: '', role: 'patient', dateOfBirth: '' });
 
       // Update cache after create
       queryClient.setQueryData(['admin-users'], (old: User[] | undefined) => {
@@ -224,7 +248,7 @@ const AdminUsers = () => {
       setInactiveUserId(null);
       setInactiveUserEmail('');
       setAddDialogOpen(false);
-      setCreateForm({ firstName: '', lastName: '', email: '', role: 'patient' });
+      setCreateForm({ firstName: '', lastName: '', email: '', role: 'patient', dateOfBirth: '' });
       queryClient.setQueryData(['admin-user', restoredUser.id], restoredUser);
       await queryClient.invalidateQueries({ queryKey: ['admin-users'] });
     },
@@ -245,14 +269,15 @@ const AdminUsers = () => {
   };
 
   const openAddDialog = () => {
-    setCreateForm({ firstName: '', lastName: '', email: '', role: 'patient' });
+    setCreateForm({ firstName: '', lastName: '', email: '', role: 'patient', dateOfBirth: '' });
     setAddDialogOpen(true);
   };
 
   const canSubmitCreate =
     createForm.firstName.trim().length > 0 &&
     createForm.lastName.trim().length > 0 &&
-    /^\S+@\S+\.\S+$/.test(createForm.email.trim());
+    /^\S+@\S+\.\S+$/.test(createForm.email.trim()) &&
+    (createForm.role !== 'patient' || !createForm.dateOfBirth || isValidDob(createForm.dateOfBirth));
 
   // User detail view
   if (id) {
@@ -402,6 +427,31 @@ const AdminUsers = () => {
                     </Typography>
                   ) : (
                     <>
+                      <Box sx={{ display: 'flex', gap: 1, alignItems: 'flex-start', mb: 3 }}>
+                        <TextField
+                          label="Date of birth"
+                          type="date"
+                          size="small"
+                          value={dateOfBirth}
+                          onChange={(e) => setDateOfBirth(e.target.value)}
+                          fullWidth
+                          InputLabelProps={{ shrink: true }}
+                          inputProps={{ max: todayIso() }}
+                          helperText="Needed to link the patient's Epic record."
+                        />
+                        <Button
+                          variant="outlined"
+                          disabled={
+                            !isValidDob(dateOfBirth) ||
+                            dateOfBirth === (patient.dateOfBirth ?? '').slice(0, 10) ||
+                            updateDobMutation.isPending
+                          }
+                          onClick={() => updateDobMutation.mutate({ patientId: patient.id, dateOfBirth })}
+                          sx={{ height: 40, flexShrink: 0 }}
+                        >
+                          {updateDobMutation.isPending ? 'Saving…' : 'Save'}
+                        </Button>
+                      </Box>
                       <FormControl fullWidth size="small" sx={{ mb: 2 }}>
                         <InputLabel id="assigned-providers-label">Providers</InputLabel>
                         <Select
@@ -710,6 +760,18 @@ const AdminUsers = () => {
                 </MenuItem>
               </Select>
             </FormControl>
+            {createForm.role === 'patient' && (
+              <TextField
+                label="Date of birth"
+                type="date"
+                value={createForm.dateOfBirth}
+                onChange={(e) => setCreateForm((p) => ({ ...p, dateOfBirth: e.target.value }))}
+                fullWidth
+                InputLabelProps={{ shrink: true }}
+                inputProps={{ max: todayIso() }}
+                helperText="Needed to link the patient's Epic record."
+              />
+            )}
             <Alert severity="info" sx={{ mt: 0 }}>
               Permissions are assigned by role.
             </Alert>

@@ -68,6 +68,19 @@ interface HealthDataAllergyRow {
   recordedAt: Date | null;
   connection?: { sourceName: string | null; orgConnectionId: string } | null;
 }
+interface HealthDataNoteRow {
+  id: string;
+  connectionId: string;
+  title: string | null;
+  noteType: string | null;
+  status: string | null;
+  docStatus: string | null;
+  author: string | null;
+  recordedAt: Date | null;
+  text: string | null;
+  fromClearCare: boolean;
+  connection?: { sourceName: string | null; orgConnectionId: string } | null;
+}
 interface HealthDataImmunizationRow {
   id: string;
   connectionId: string;
@@ -78,6 +91,9 @@ interface HealthDataImmunizationRow {
   doseNumber: string | null;
   connection?: { sourceName: string | null; orgConnectionId: string } | null;
 }
+
+/** Clinical notes carry full text, so fewer are returned than other record types. */
+const NOTES_PER_CONNECTION = 100;
 
 /** Epic connections refresh by the patient signing in to MyChart again; Fasten export/status APIs don't apply. */
 export const EPIC_SOURCE = 'epic';
@@ -392,7 +408,7 @@ export class HealthConnectionsService {
     });
     const connectionIds = connections.map((r) => r.id);
     if (connectionIds.length === 0) {
-      return this.mapHealthDataToResponse([], [], [], [], [], []);
+      return this.mapHealthDataToResponse([], [], [], [], [], [], []);
     }
 
     // Resolve organization name for connections missing sourceName (parallel, non-blocking).
@@ -418,68 +434,79 @@ export class HealthConnectionsService {
     // Fetch by organization (connectionId): all records per connection, then concatenate so every org is represented.
     // Use a high per-connection limit so all records from all organizations are returned.
     const perConn = 2000;
-    const [obsByConn, medByConn, condByConn, encByConn, allergyByConn, immunizationByConn] = await Promise.all([
-      Promise.all(
-        connectionIds.map((cid) =>
-          this.prisma.patientHealthObservation.findMany({
-            where: { connectionId: cid },
-            orderBy: { effectiveAt: 'desc' },
-            take: perConn,
-            include: healthDataInclude,
-          }),
+    const [obsByConn, medByConn, condByConn, encByConn, allergyByConn, immunizationByConn, noteByConn] =
+      await Promise.all([
+        Promise.all(
+          connectionIds.map((cid) =>
+            this.prisma.patientHealthObservation.findMany({
+              where: { connectionId: cid },
+              orderBy: { effectiveAt: 'desc' },
+              take: perConn,
+              include: healthDataInclude,
+            }),
+          ),
         ),
-      ),
-      Promise.all(
-        connectionIds.map((cid) =>
-          this.prisma.patientHealthMedication.findMany({
-            where: { connectionId: cid },
-            orderBy: { prescribedAt: 'desc' },
-            take: perConn,
-            include: healthDataInclude,
-          }),
+        Promise.all(
+          connectionIds.map((cid) =>
+            this.prisma.patientHealthMedication.findMany({
+              where: { connectionId: cid },
+              orderBy: { prescribedAt: 'desc' },
+              take: perConn,
+              include: healthDataInclude,
+            }),
+          ),
         ),
-      ),
-      Promise.all(
-        connectionIds.map((cid) =>
-          this.prisma.patientHealthCondition.findMany({
-            where: { connectionId: cid },
-            orderBy: { onsetAt: 'desc' },
-            take: perConn,
-            include: healthDataInclude,
-          }),
+        Promise.all(
+          connectionIds.map((cid) =>
+            this.prisma.patientHealthCondition.findMany({
+              where: { connectionId: cid },
+              orderBy: { onsetAt: 'desc' },
+              take: perConn,
+              include: healthDataInclude,
+            }),
+          ),
         ),
-      ),
-      Promise.all(
-        connectionIds.map((cid) =>
-          this.prisma.patientHealthEncounter.findMany({
-            where: { connectionId: cid },
-            orderBy: { periodStart: 'desc' },
-            take: perConn,
-            include: healthDataInclude,
-          }),
+        Promise.all(
+          connectionIds.map((cid) =>
+            this.prisma.patientHealthEncounter.findMany({
+              where: { connectionId: cid },
+              orderBy: { periodStart: 'desc' },
+              take: perConn,
+              include: healthDataInclude,
+            }),
+          ),
         ),
-      ),
-      Promise.all(
-        connectionIds.map((cid) =>
-          this.prisma.patientHealthAllergy.findMany({
-            where: { connectionId: cid },
-            orderBy: { recordedAt: 'desc' },
-            take: perConn,
-            include: healthDataInclude,
-          }),
+        Promise.all(
+          connectionIds.map((cid) =>
+            this.prisma.patientHealthAllergy.findMany({
+              where: { connectionId: cid },
+              orderBy: { recordedAt: 'desc' },
+              take: perConn,
+              include: healthDataInclude,
+            }),
+          ),
         ),
-      ),
-      Promise.all(
-        connectionIds.map((cid) =>
-          this.prisma.patientHealthImmunization.findMany({
-            where: { connectionId: cid },
-            orderBy: { occurrenceAt: 'desc' },
-            take: perConn,
-            include: healthDataInclude,
-          }),
+        Promise.all(
+          connectionIds.map((cid) =>
+            this.prisma.patientHealthImmunization.findMany({
+              where: { connectionId: cid },
+              orderBy: { occurrenceAt: 'desc' },
+              take: perConn,
+              include: healthDataInclude,
+            }),
+          ),
         ),
-      ),
-    ]);
+        Promise.all(
+          connectionIds.map((cid) =>
+            this.prisma.patientHealthNote.findMany({
+              where: { connectionId: cid },
+              orderBy: { recordedAt: 'desc' },
+              take: NOTES_PER_CONNECTION,
+              include: healthDataInclude,
+            }),
+          ),
+        ),
+      ]);
 
     // Concatenate in connection order (no global re-sort) so each connection's data is present.
     const byConnection: [
@@ -489,6 +516,7 @@ export class HealthConnectionsService {
       HealthDataEncounterRow[],
       HealthDataAllergyRow[],
       HealthDataImmunizationRow[],
+      HealthDataNoteRow[],
     ] = [
       obsByConn.flat() as HealthDataObservationRow[],
       medByConn.flat() as HealthDataMedicationRow[],
@@ -496,6 +524,7 @@ export class HealthConnectionsService {
       encByConn.flat() as HealthDataEncounterRow[],
       allergyByConn.flat() as HealthDataAllergyRow[],
       immunizationByConn.flat() as HealthDataImmunizationRow[],
+      noteByConn.flat() as HealthDataNoteRow[],
     ];
 
     const hasAny = byConnection.some((arr) => arr.length > 0);
@@ -537,6 +566,12 @@ export class HealthConnectionsService {
           take: 200,
           include: healthDataInclude,
         }),
+        this.prisma.patientHealthNote.findMany({
+          where: { patientId },
+          orderBy: { recordedAt: 'desc' },
+          take: NOTES_PER_CONNECTION,
+          include: healthDataInclude,
+        }),
       ]);
       const fallbackHasAny = byPatient.some((arr) => arr.length > 0);
       if (fallbackHasAny) {
@@ -547,6 +582,7 @@ export class HealthConnectionsService {
           byPatient[3] as HealthDataEncounterRow[],
           byPatient[4] as HealthDataAllergyRow[],
           byPatient[5] as HealthDataImmunizationRow[],
+          byPatient[6] as HealthDataNoteRow[],
         );
       }
     }
@@ -561,6 +597,7 @@ export class HealthConnectionsService {
     encounters: Array<HealthDataEncounterRow>,
     allergies: Array<HealthDataAllergyRow>,
     immunizations: Array<HealthDataImmunizationRow>,
+    notes: Array<HealthDataNoteRow>,
   ) {
     return {
       observations: observations.map((o) => ({
@@ -622,6 +659,19 @@ export class HealthConnectionsService {
         status: i.status ?? undefined,
         occurrenceAt: i.occurrenceAt?.toISOString() ?? undefined,
         doseNumber: i.doseNumber ?? undefined,
+      })),
+      notes: notes.map((n) => ({
+        id: n.id,
+        connectionId: n.connectionId,
+        sourceName: n.connection?.sourceName ?? undefined,
+        title: n.title ?? undefined,
+        noteType: n.noteType ?? undefined,
+        status: n.status ?? undefined,
+        docStatus: n.docStatus ?? undefined,
+        author: n.author ?? undefined,
+        recordedAt: n.recordedAt?.toISOString() ?? undefined,
+        text: n.text ?? undefined,
+        fromClearCare: n.fromClearCare,
       })),
     };
   }

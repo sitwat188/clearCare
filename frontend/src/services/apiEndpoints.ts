@@ -461,7 +461,10 @@ export const adminEndpoints = {
    * PUT /api/v1/patients/:id
    * Update patient record (e.g. assignedProviderIds)
    */
-  updatePatient: async (patientId: string, updates: { assignedProviderIds?: string[] }): Promise<ApiResponse<Patient>> => {
+  updatePatient: async (
+    patientId: string,
+    updates: { assignedProviderIds?: string[]; dateOfBirth?: string },
+  ): Promise<ApiResponse<Patient>> => {
     return makeApiRequest('put', `/patients/${patientId}`, updates);
   },
 

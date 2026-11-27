@@ -35,7 +35,36 @@ interface TxHealthClient {
     deleteMany: (args: { where: { connectionId: string } }) => Promise<unknown>;
     createMany: (args: { data: unknown[] }) => Promise<unknown>;
   };
+  patientHealthNote: {
+    deleteMany: (args: { where: { connectionId: string } }) => Promise<unknown>;
+    createMany: (args: { data: unknown[] }) => Promise<unknown>;
+  };
 }
+
+/**
+ * Key under which a reader (e.g. the Epic MyChart import) attaches a clinical note's plain text to its
+ * DocumentReference before ingest. Not FHIR: removed before the resource is stored.
+ */
+export const NOTE_TEXT_KEY = '__noteText';
+/** Line that ClearCare+ adds to every note it sends to Epic (see epic-note.builder). */
+const CLEARCARE_REFERENCE_LINE = /^ClearCare\+ reference: .*$/m;
+const NOTE_TEXT_MAX_CHARS = 20_000;
+
+type NoteRow = {
+  id: string;
+  connectionId: string;
+  patientId: string;
+  fhirId: string | null;
+  title: string | null;
+  noteType: string | null;
+  status: string | null;
+  docStatus: string | null;
+  author: string | null;
+  recordedAt: Date | null;
+  text: string | null;
+  fromClearCare: boolean;
+  rawResource: Prisma.InputJsonValue;
+};
 
 type AllergyRow = {
   id: string;
@@ -72,6 +101,7 @@ export interface HealthIngestCounts {
   encounters: number;
   allergies: number;
   immunizations: number;
+  notes: number;
 }
 
 interface FhirResource {
@@ -147,6 +177,7 @@ export class FastenEhiIngestService {
   async ingestNdjson(ndjsonText: string, connectionId: string, patientId: string): Promise<HealthIngestCounts> {
     const allergies: AllergyRow[] = [];
     const immunizations: ImmunizationRow[] = [];
+    const notes: NoteRow[] = [];
     const observations: Array<{
       id: string;
       connectionId: string;
@@ -213,6 +244,7 @@ export class FastenEhiIngestService {
       else if (rt === 'Encounter') this.pushEncounter(resource, connectionId, patientId, encounters);
       else if (rt === 'AllergyIntolerance') this.pushAllergy(resource, connectionId, patientId, allergies);
       else if (rt === 'Immunization') this.pushImmunization(resource, connectionId, patientId, immunizations);
+      else if (rt === 'DocumentReference') this.pushNote(resource, connectionId, patientId, notes);
     }
 
     const BATCH = 80;
@@ -240,6 +272,9 @@ export class FastenEhiIngestService {
             where: { connectionId },
           });
           await db.patientHealthImmunization.deleteMany({
+            where: { connectionId },
+          });
+          await db.patientHealthNote.deleteMany({
             where: { connectionId },
           });
 
@@ -273,6 +308,11 @@ export class FastenEhiIngestService {
               data: immunizations.slice(i, i + BATCH),
             });
           }
+          for (let i = 0; i < notes.length; i += BATCH) {
+            await db.patientHealthNote.createMany({
+              data: notes.slice(i, i + BATCH),
+            });
+          }
         },
         { timeout: timeoutMs },
       );
@@ -296,6 +336,7 @@ export class FastenEhiIngestService {
       encounters: encounters.length,
       allergies: allergies.length,
       immunizations: immunizations.length,
+      notes: notes.length,
     };
   }
 
@@ -529,6 +570,47 @@ export class FastenEhiIngestService {
       occurrenceAt: this.parseDate(r.occurrenceDateTime),
       doseNumber,
       rawResource: r as unknown as Prisma.InputJsonValue,
+    });
+  }
+
+  /**
+   * Clinical note (DocumentReference). Text comes from NOTE_TEXT_KEY (attached by the reader) or, failing
+   * that, an inline text/plain attachment. Other formats (HTML, RTF, PDF) are stored without text.
+   */
+  private pushNote(r: FhirResource, connectionId: string, patientId: string, out: NoteRow[]): void {
+    const { [NOTE_TEXT_KEY]: attachedText, ...resource } = r;
+    let text = typeof attachedText === 'string' ? attachedText : null;
+    if (!text) {
+      const attachment = (resource.content as Array<{ attachment?: { contentType?: string; data?: string } }>)?.[0]
+        ?.attachment;
+      if (attachment?.data && (attachment.contentType ?? '').toLowerCase().startsWith('text/plain')) {
+        text = Buffer.from(attachment.data, 'base64').toString('utf8');
+      }
+    }
+    const fromClearCare = !!text && CLEARCARE_REFERENCE_LINE.test(text);
+    if (text) {
+      // The reference line is for matching only; don't show it to people.
+      text = text.replace(CLEARCARE_REFERENCE_LINE, '').trim().slice(0, NOTE_TEXT_MAX_CHARS) || null;
+    }
+    const typeConcept = resource.type as unknown as { text?: string; coding?: Array<{ display?: string }> } | undefined;
+    const noteType = typeConcept?.text ?? typeConcept?.coding?.[0]?.display ?? null;
+    const description = typeof resource.description === 'string' ? resource.description : null;
+    const author = (resource.author as Array<{ display?: string }> | undefined)?.[0]?.display ?? null;
+    const context = resource.context as { period?: { start?: string } } | undefined;
+    out.push({
+      id: this.newId(),
+      connectionId,
+      patientId,
+      fhirId: r.id ?? null,
+      title: description ?? noteType,
+      noteType,
+      status: r.status ?? null,
+      docStatus: typeof resource.docStatus === 'string' ? resource.docStatus : null,
+      author,
+      recordedAt: this.parseDate((resource.date as string | undefined) ?? context?.period?.start),
+      text,
+      fromClearCare,
+      rawResource: resource as unknown as Prisma.InputJsonValue,
     });
   }
 }

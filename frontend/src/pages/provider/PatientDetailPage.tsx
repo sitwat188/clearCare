@@ -72,7 +72,8 @@ const hasHealthRecords = (d: PatientHealthData): boolean =>
   d.conditions.length > 0 ||
   d.encounters.length > 0 ||
   d.allergies.length > 0 ||
-  d.immunizations.length > 0;
+  d.immunizations.length > 0 ||
+  d.notes.length > 0;
 
 const ProviderPatientDetail = () => {
   const { id } = useParams<{ id: string }>();

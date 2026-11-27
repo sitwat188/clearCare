@@ -101,7 +101,10 @@ export const adminService = {
   /**
    * Update patient (e.g. assigned providers)
    */
-  updatePatient: async (patientId: string, updates: { assignedProviderIds?: string[] }): Promise<Patient> => {
+  updatePatient: async (
+    patientId: string,
+    updates: { assignedProviderIds?: string[]; dateOfBirth?: string },
+  ): Promise<Patient> => {
     const response = await apiEndpoints.admin.updatePatient(patientId, updates);
     return response.data;
   },

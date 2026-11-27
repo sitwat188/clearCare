@@ -92,6 +92,23 @@ export interface HealthImmunization {
   doseNumber?: string;
 }
 
+/** Clinical note (FHIR DocumentReference), e.g. a care instruction the care team sent to Epic. */
+export interface HealthNote {
+  id: string;
+  connectionId: string;
+  sourceName?: string;
+  title?: string;
+  noteType?: string;
+  status?: string;
+  docStatus?: string;
+  author?: string;
+  recordedAt?: string;
+  /** Plain text; absent when the note's format can't be shown here. */
+  text?: string;
+  /** Sent to Epic from ClearCare+. */
+  fromClearCare: boolean;
+}
+
 export interface PatientHealthData {
   observations: HealthObservation[];
   medications: HealthMedication[];
@@ -99,6 +116,7 @@ export interface PatientHealthData {
   encounters: HealthEncounter[];
   allergies: HealthAllergy[];
   immunizations: HealthImmunization[];
+  notes: HealthNote[];
 }
 
 /** Result of completing Epic MyChart sign-in (POST /patients/me/epic/callback). */
@@ -111,6 +129,7 @@ export interface EpicConnectResult {
     encounters: number;
     allergies: number;
     immunizations: number;
+    notes: number;
   };
   /** Data types the Epic app is not authorized to read. */
   unavailable: string[];

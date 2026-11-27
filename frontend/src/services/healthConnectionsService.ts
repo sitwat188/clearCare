@@ -116,5 +116,6 @@ function normalizeHealthData(data: Partial<PatientHealthData> | null | undefined
     encounters: data?.encounters ?? [],
     allergies: data?.allergies ?? [],
     immunizations: data?.immunizations ?? [],
+    notes: data?.notes ?? [],
   };
 }

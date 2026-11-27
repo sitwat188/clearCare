@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/require-await -- test mocks */
-import { FastenEhiIngestService } from './fasten-ehi-ingest.service';
+import { FastenEhiIngestService, NOTE_TEXT_KEY } from './fasten-ehi-ingest.service';
 import type { PrismaService } from '../prisma/prisma.service';
 
 type Row = Record<string, unknown>;
@@ -23,6 +23,7 @@ function makeTx() {
     patientHealthEncounter: model('encounter'),
     patientHealthAllergy: model('allergy'),
     patientHealthImmunization: model('immunization'),
+    patientHealthNote: model('note'),
   };
   return { tx, created, deleted };
 }
@@ -74,6 +75,7 @@ describe('FastenEhiIngestService', () => {
       encounters: 0,
       allergies: 1,
       immunizations: 1,
+      notes: 0,
     });
     expect(tx.$queryRaw).toHaveBeenCalledTimes(1); // row lock first
     expect(deleted).toEqual(expect.arrayContaining(['allergy', 'immunization', 'observation']));
@@ -109,5 +111,45 @@ describe('FastenEhiIngestService', () => {
     const obs = { ...bloodPressure, id: 'o2', valueQuantity: { value: 98.6, unit: 'F' } };
     await service.ingestNdjson(JSON.stringify(obs), 'conn-1', 'pat-1');
     expect(created.observation[0]).toMatchObject({ value: '98.6 F', unit: 'F' });
+  });
+
+  it('ingests clinical notes: attached text wins, reference line removed, ClearCare+ notes flagged', async () => {
+    const { tx, created } = makeTx();
+    const prisma = {
+      $transaction: jest.fn(async (cb: (t: unknown) => Promise<void>) => cb(tx)),
+    } as unknown as PrismaService;
+    const service = new FastenEhiIngestService(prisma);
+    const ours = {
+      resourceType: 'DocumentReference',
+      id: 'd1',
+      status: 'current',
+      docStatus: 'final',
+      type: { text: 'Progress Note' },
+      date: '2026-11-27T10:00:00Z',
+      author: [{ display: 'Dr. Smith' }],
+      content: [{ attachment: { contentType: 'text/html', url: 'Binary/b1' } }],
+      [NOTE_TEXT_KEY]: 'Care instruction: Walk daily\n\nClearCare+ reference: 123e4567',
+    };
+    const inline = {
+      resourceType: 'DocumentReference',
+      id: 'd2',
+      description: 'Discharge summary',
+      content: [{ attachment: { contentType: 'text/plain', data: Buffer.from('Rest at home').toString('base64') } }],
+    };
+    const ndjson = [ours, inline].map((r) => JSON.stringify(r)).join('\n');
+    const counts = await service.ingestNdjson(ndjson, 'c', 'p');
+
+    expect(counts.notes).toBe(2);
+    expect(created.note[0]).toMatchObject({
+      fhirId: 'd1',
+      title: 'Progress Note',
+      noteType: 'Progress Note',
+      docStatus: 'final',
+      author: 'Dr. Smith',
+      text: 'Care instruction: Walk daily',
+      fromClearCare: true,
+    });
+    expect(created.note[0].rawResource).not.toHaveProperty(NOTE_TEXT_KEY);
+    expect(created.note[1]).toMatchObject({ title: 'Discharge summary', text: 'Rest at home', fromClearCare: false });
   });
 });
