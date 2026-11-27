@@ -1,0 +1,4 @@
+{"resourceType":"Observation","id":"obs-1","status":"final","code":{"coding":[{"code":"85354-9","display":"Blood pressure"}]},"valueQuantity":{"value":120,"unit":"mmHg"},"effectiveDateTime":"2025-01-15T10:00:00Z"}
+{"resourceType":"MedicationRequest","id":"med-1","status":"active","medicationCodeableConcept":{"text":"Lisinopril 10mg"},"authoredOn":"2025-01-01","dosageInstruction":[{"text":"Take once daily"}]}
+{"resourceType":"Condition","id":"cond-1","clinicalStatus":{"coding":[{"code":"active"}]},"code":{"coding":[{"display":"Hypertension"}]},"onsetDateTime":"2024-06-01"}
+{"resourceType":"Encounter","id":"enc-1","status":"finished","type":[{"text":"Annual checkup"}],"period":{"start":"2025-01-10T09:00:00Z","end":"2025-01-10T09:30:00Z"}}

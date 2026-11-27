@@ -5,7 +5,67 @@
 
 import { Injectable, OnModuleInit, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { MedplumClient } from '@medplum/core';
+import { MedplumClient, OperationOutcomeError, getStatus } from '@medplum/core';
+
+/** Page size and page cap per resource type for patient imports (bounded: ingest runs in one transaction). */
+const IMPORT_PAGE_SIZE = '1000';
+const IMPORT_PAGE_CAP = 5;
+const IMPORT_CONCURRENCY = 4;
+
+export interface MedplumFhirResource {
+  resourceType?: string;
+  id?: string;
+  [key: string]: unknown;
+}
+
+/**
+ * Aborts a patient import: the existing imported data must be kept.
+ * The message is fixed, PHI-free text safe to show to the patient (never the server's diagnostics).
+ */
+export class MedplumFetchError extends Error {
+  constructor(
+    message: string,
+    readonly timedOut = false,
+  ) {
+    super(message);
+    this.name = 'MedplumFetchError';
+  }
+}
+
+export interface MedplumPatientRecords {
+  /** The Medplum Patient resource. */
+  patient: MedplumFhirResource;
+  /** Deduplicated clinical resources (includes any Medication resources pulled in via _include). */
+  resources: MedplumFhirResource[];
+  /** Labels of optional data types the Medplum client is not allowed to read. */
+  unavailable: string[];
+  /** Labels of data types that hit the page cap (only the first pages were imported). */
+  partial: string[];
+}
+
+interface ImportQuerySpec {
+  resourceType: string;
+  /** Shown to the patient when the type is unavailable or partial. */
+  label: string;
+  /** Core types abort the import on any error; optional types are skipped on 403/404. */
+  optional: boolean;
+  extraQuery?: Record<string, string>;
+}
+
+const IMPORT_QUERY_SPECS: ImportQuerySpec[] = [
+  { resourceType: 'Observation', label: 'Labs and vitals', optional: false },
+  { resourceType: 'Condition', label: 'Conditions', optional: false },
+  {
+    resourceType: 'MedicationRequest',
+    label: 'Medications',
+    optional: false,
+    extraQuery: { _include: 'MedicationRequest:medication' },
+  },
+  { resourceType: 'Encounter', label: 'Visits', optional: false },
+  { resourceType: 'MedicationStatement', label: 'Medication history', optional: true },
+  { resourceType: 'AllergyIntolerance', label: 'Allergies', optional: true },
+  { resourceType: 'Immunization', label: 'Immunizations', optional: true },
+];
 
 @Injectable()
 export class MedplumService implements OnModuleInit {
@@ -92,6 +152,138 @@ export class MedplumService implements OnModuleInit {
       return first as { id: string; [k: string]: unknown };
     }
     return null;
+  }
+
+  /**
+   * All Medplum Patients carrying this ClearCare user id (at most 2: enough to detect a duplicate link).
+   * Used by the patient import, which must refuse when the link is ambiguous.
+   */
+  async findPatientsByClearCareUserId(clearCareUserId: string, signal?: AbortSignal): Promise<MedplumFhirResource[]> {
+    const client = this.ensureClient();
+    const identifier = `${MedplumService.CLEARCARE_USER_IDENTIFIER_SYSTEM}|${clearCareUserId}`;
+    try {
+      const result = await client.searchResources('Patient', { identifier, _count: '2' }, { signal });
+      return this.normalizeSearchResult<MedplumFhirResource>(result as unknown, 'Patient');
+    } catch (err) {
+      throw this.toFetchError(err, 'Patient details', signal);
+    }
+  }
+
+  /**
+   * Reads one patient's clinical records for import into ClearCare+.
+   * Every search is scoped to `patient=Patient/<id>`, paged up to IMPORT_PAGE_CAP pages, and bounded by `signal`.
+   * Core types abort on any error (MedplumFetchError); optional types are reported as unavailable on 403/404.
+   */
+  async fetchPatientRecords(patientId: string, signal?: AbortSignal): Promise<MedplumPatientRecords> {
+    const client = this.ensureClient();
+
+    let patient: MedplumFhirResource;
+    try {
+      patient = (await client.readResource('Patient', patientId, { signal })) as unknown as MedplumFhirResource;
+    } catch (err) {
+      throw this.toFetchError(err, 'Patient details', signal);
+    }
+
+    const patientRef = `Patient/${patientId}`;
+    const results = await this.runWithConcurrency(IMPORT_QUERY_SPECS, IMPORT_CONCURRENCY, (spec) =>
+      this.searchAllPages(client, spec, patientRef, signal),
+    );
+
+    const seen = new Set<string>();
+    const resources: MedplumFhirResource[] = [];
+    const unavailable: string[] = [];
+    const partial: string[] = [];
+    results.forEach((result, i) => {
+      const spec = IMPORT_QUERY_SPECS[i];
+      if (result.status === 'unavailable') {
+        unavailable.push(spec.label);
+        return;
+      }
+      if (result.capped) partial.push(spec.label);
+      for (const r of result.resources) {
+        const key = `${r.resourceType}/${r.id}`;
+        if (r.id && seen.has(key)) continue;
+        if (r.id) seen.add(key);
+        resources.push(r);
+      }
+    });
+    return { patient, resources, unavailable, partial };
+  }
+
+  private async searchAllPages(
+    client: MedplumClient,
+    spec: ImportQuerySpec,
+    patientRef: string,
+    signal?: AbortSignal,
+  ): Promise<{ status: 'ok' | 'unavailable'; resources: MedplumFhirResource[]; capped: boolean }> {
+    const query = { patient: patientRef, _count: IMPORT_PAGE_SIZE, ...spec.extraQuery };
+    const resources: MedplumFhirResource[] = [];
+    let capped = false;
+    let pages = 0;
+    try {
+      // The SDK types search by a ResourceType literal; the spec list is fixed above.
+      const pager = client.searchResourcePages(spec.resourceType as 'Observation', query, { signal });
+      for await (const page of pager) {
+        for (const r of page as unknown as MedplumFhirResource[]) {
+          if (r && typeof r === 'object' && r.resourceType !== 'OperationOutcome') resources.push(r);
+        }
+        pages++;
+        if (pages >= IMPORT_PAGE_CAP) {
+          const bundle = (page as unknown as { bundle?: { link?: Array<{ relation?: string }> } }).bundle;
+          capped = !!bundle?.link?.some((l) => l.relation === 'next');
+          break;
+        }
+      }
+    } catch (err) {
+      const status = this.errorStatus(err);
+      if (spec.optional && !signal?.aborted && (status === 403 || status === 404)) {
+        this.logger.log(`Medplum ${spec.resourceType}: HTTP ${status}, treated as unavailable`);
+        return { status: 'unavailable', resources: [], capped: false };
+      }
+      throw this.toFetchError(err, spec.label, signal);
+    }
+    if (capped) this.logger.warn(`Medplum ${spec.resourceType}: stopped after ${IMPORT_PAGE_CAP} pages`);
+    return { status: 'ok', resources, capped };
+  }
+
+  /** HTTP-like status of a Medplum SDK error, or null when it is not an OperationOutcomeError. */
+  private errorStatus(err: unknown): number | null {
+    if (err instanceof OperationOutcomeError) {
+      try {
+        return getStatus(err.outcome);
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  /** Converts any SDK/network error to a MedplumFetchError with fixed text (server diagnostics are only logged). */
+  private toFetchError(err: unknown, label: string, signal?: AbortSignal): MedplumFetchError {
+    if (err instanceof MedplumFetchError) return err;
+    const name = err instanceof Error ? err.name : '';
+    const timedOut = !!signal?.aborted || name === 'TimeoutError' || name === 'AbortError';
+    this.logger.warn(
+      `Medplum read failed (${label}): ${timedOut ? 'timeout' : (this.errorStatus(err) ?? name ?? 'error')}`,
+    );
+    return new MedplumFetchError(
+      timedOut ? 'Medplum took too long to respond.' : `Could not read ${label} from Medplum.`,
+      timedOut,
+    );
+  }
+
+  /** Runs tasks with a concurrency limit, preserving input order in the result. Rejects on first failure. */
+  private async runWithConcurrency<T, R>(items: T[], limit: number, task: (item: T) => Promise<R>): Promise<R[]> {
+    const results = new Array<R>(items.length);
+    let index = 0;
+    const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (index < items.length) {
+        const i = index++;
+        results[i] = await task(items[i]);
+      }
+    });
+    await Promise.all(workers);
+    return results;
   }
 
   /**
