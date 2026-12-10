@@ -1,0 +1,16 @@
+{
+  "name": "bitsol-connect-deploy",
+  "private": true,
+  "description": "Bitsol Connect in this AWS account (created by bitsol-connect init)",
+  "scripts": {
+    "deploy": "bitsol-connect deploy",
+    "set-secrets": "bitsol-connect set-secrets",
+    "check": "bitsol-connect check"
+  },
+  "dependencies": {
+    "@bitsol-ai/connect-aws": "^0.8.2",
+    "aws-cdk": "^2.1148.1",
+    "aws-cdk-lib": "^2.277.0",
+    "constructs": "^10.0.0"
+  }
+}

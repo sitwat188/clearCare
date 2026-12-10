@@ -3,6 +3,7 @@
  * View a single patient's info with links to compliance and create instruction
  */
 
+import { useState, type ReactNode } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -44,6 +45,9 @@ import { healthConnectionsService } from '../../services/healthConnectionsServic
 import { ROUTES } from '../../config/routes';
 import PageHeader from '../../components/common/PageHeader';
 import EpicChartCard from '../../components/epic/EpicChartCard';
+import { HIDE_BUILT_IN_EPIC } from '../../config/features';
+import { ClinicianPanel, LinkedPatientRecords, useLinkedPatientRecords } from '@bitsol-ai/connect-react';
+import { BitsolConnectProvider } from '../../components/bitsol-connect/EpicRecordsConnect';
 import type { HealthObservation, PatientHealthData } from '../../types/health-connections.types';
 import { isUserFacingExportFailure } from '../../types/health-connections.types';
 
@@ -75,11 +79,53 @@ const hasHealthRecords = (d: PatientHealthData): boolean =>
   d.immunizations.length > 0 ||
   d.notes.length > 0;
 
+/**
+ * "Data from health connections", only for a patient the doctor has linked in Epic: the patient's own MyChart records
+ * synced through Bitsol Connect (with Sync from Epic, to see an entry the doctor just filed), then any data the app
+ * imported earlier. Must sit inside BitsolConnectProvider.
+ */
+const LinkedHealthDataCard = ({
+  patientId,
+  refreshKey,
+  importedData,
+}: {
+  patientId: string;
+  refreshKey: number;
+  importedData: ReactNode;
+}) => {
+  const records = useLinkedPatientRecords(patientId, { refreshKey });
+  if (!records.linked) return null;
+  return (
+    <Card sx={{ mt: 3 }}>
+      <CardContent>
+        <Typography variant="h6" sx={{ fontWeight: 700, mb: 2, display: 'flex', alignItems: 'center', gap: 1 }}>
+          <HealthIcon fontSize="small" />
+          Data from health connections
+        </Typography>
+        <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1 }}>
+          From Epic MyChart
+        </Typography>
+        <LinkedPatientRecords patientId={patientId} state={records} />
+        {importedData && (
+          <Box sx={{ mt: 3 }}>
+            <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1 }}>
+              Imported earlier
+            </Typography>
+            {importedData}
+          </Box>
+        )}
+      </CardContent>
+    </Card>
+  );
+};
+
 const ProviderPatientDetail = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const user = useSelector((state: RootState) => state.auth.user);
+  // Bumped by the Epic chart panel (link, unlink, filed entry): the records card loads again.
+  const [chartVersion, setChartVersion] = useState(0);
 
   const { data: patient, isLoading, error } = useQuery({
     queryKey: ['provider-patient', id],
@@ -321,15 +367,36 @@ const ProviderPatientDetail = () => {
             </CardContent>
           </Card>
 
-          <EpicChartCard patientId={patient.id} />
+          {!HIDE_BUILT_IN_EPIC && <EpicChartCard patientId={patient.id} />}
 
-          {healthConnections.length > 0 && (
-            <Card sx={{ mt: 3 }}>
-              <CardContent>
-                <Typography variant="h6" sx={{ fontWeight: 700, mb: 2, display: 'flex', alignItems: 'center', gap: 1 }}>
-                  <HealthIcon fontSize="small" />
-                  Data from health connections
-                </Typography>
+          <BitsolConnectProvider>
+          {/* Bitsol Connect: link the patient in Epic, send a care note, add chart entries, read their notes. */}
+          <Card sx={{ mt: 3 }}>
+            <CardContent>
+              <Typography variant="h6" sx={{ fontWeight: 700, mb: 2 }}>
+                Epic chart (Bitsol Connect)
+              </Typography>
+              <ClinicianPanel
+                patientId={patient.userId}
+                patient={{
+                  family: patient.lastName,
+                  given: patient.firstName,
+                  birthDate: patient.dateOfBirth?.slice(0, 10),
+                }}
+                senderName={user ? `${user.firstName} ${user.lastName}`.trim() : undefined}
+                // Link, unlink and every filed entry load the records card again.
+                onLinkedChange={() => setChartVersion((v) => v + 1)}
+                onChartChange={() => setChartVersion((v) => v + 1)}
+              />
+            </CardContent>
+          </Card>
+
+          {/* Only for a patient linked in Epic: their synced MyChart records (Sync from Epic), then imported data. */}
+          <LinkedHealthDataCard
+            patientId={patient.userId}
+            refreshKey={chartVersion}
+            importedData={healthConnections.length > 0 ? (
+              <>
                 {(healthDataLoading || isWaitingForExport) ? (
                   <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, py: 4 }}>
                     <CircularProgress size={32} />
@@ -528,9 +595,10 @@ const ProviderPatientDetail = () => {
                     No health data imported yet for this patient. Data appears after the export from their connected source completes.
                   </Typography>
                 )}
-              </CardContent>
-            </Card>
-          )}
+              </>
+            ) : null}
+          />
+          </BitsolConnectProvider>
         </Grid>
       </Grid>
     </>

@@ -5,6 +5,7 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import EpicRecordsConnect from '../../components/bitsol-connect/EpicRecordsConnect';
 import {
   Typography,
   Box,
@@ -47,6 +48,7 @@ import {
 import { format } from 'date-fns';
 import { toast } from 'react-toastify';
 import PageHeader from '../../components/common/PageHeader';
+import { HIDE_BUILT_IN_EPIC } from '../../config/features';
 import { healthConnectionsService } from '../../services/healthConnectionsService';
 import type {
   HealthAllergy,
@@ -293,10 +295,15 @@ const HealthConnectionsPage = () => {
 
   const fastenPublicId = useMemo(() => import.meta.env.VITE_FASTEN_PUBLIC_ID as string | undefined, []);
 
-  const { data: connections = [], isLoading } = useQuery({
+  const { data: allConnections, isLoading } = useQuery({
     queryKey: ['health-connections-me'],
     queryFn: () => healthConnectionsService.listMyConnections(),
   });
+  // VITE_HIDE_BUILT_IN_EPIC: leave out connections made with the app's own Epic integration.
+  const connections = useMemo(
+    () => (allConnections ?? []).filter((c) => !HIDE_BUILT_IN_EPIC || c.source !== 'epic'),
+    [allConnections],
+  );
 
   const removeMutation = useMutation({
     mutationFn: (orgConnectionId: string) => healthConnectionsService.removeConnection(orgConnectionId),
@@ -646,6 +653,13 @@ const HealthConnectionsPage = () => {
         subtitle="Connect your health records from hospitals and clinics to share with your care team"
       />
 
+      {/* Bitsol Connect: MyChart connection. This page's address is the Epic redirect URI. */}
+      <Card sx={{ mb: 3 }}>
+        <CardContent>
+          <EpicRecordsConnect />
+        </CardContent>
+      </Card>
+
       {connectError && (
         <Alert severity="warning" onClose={() => setConnectError(null)} sx={{ mb: 2 }}>
           {connectError}
@@ -669,9 +683,11 @@ const HealthConnectionsPage = () => {
               Your connected sources
             </Typography>
             <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
-              <Button variant="outlined" startIcon={<HealthIcon />} onClick={handleConnectEpic} disabled={epicStarting}>
-                Connect Epic MyChart
-              </Button>
+              {!HIDE_BUILT_IN_EPIC && (
+                <Button variant="outlined" startIcon={<HealthIcon />} onClick={handleConnectEpic} disabled={epicStarting}>
+                  Connect Epic MyChart
+                </Button>
+              )}
               <Button
                 variant="outlined"
                 startIcon={importMedplumMutation.isPending ? <CircularProgress size={16} /> : <MedplumIcon />}
@@ -722,9 +738,11 @@ const HealthConnectionsPage = () => {
                 Connect your hospital or clinic to share your health records with your provider.
               </Typography>
               <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, justifyContent: 'center' }}>
-                <Button variant="outlined" startIcon={<HealthIcon />} onClick={handleConnectEpic} disabled={epicStarting}>
-                  Connect Epic MyChart
-                </Button>
+                {!HIDE_BUILT_IN_EPIC && (
+                  <Button variant="outlined" startIcon={<HealthIcon />} onClick={handleConnectEpic} disabled={epicStarting}>
+                    Connect Epic MyChart
+                  </Button>
+                )}
                 <Button
                   variant="outlined"
                   startIcon={importMedplumMutation.isPending ? <CircularProgress size={16} /> : <MedplumIcon />}

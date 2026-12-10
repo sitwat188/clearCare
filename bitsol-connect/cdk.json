@@ -1,0 +1,3 @@
+{
+  "app": "node node_modules/@bitsol-ai/connect-aws/dist/cli/cdk-app.js"
+}

@@ -6,6 +6,9 @@
 import { useState, useEffect } from 'react';
 import { useSelector } from 'react-redux';
 import EpicConnectionCard from '../../components/epic/EpicConnectionCard';
+import { HIDE_BUILT_IN_EPIC } from '../../config/features';
+import { ClinicianSignIn } from '@bitsol-ai/connect-react';
+import { BitsolConnectProvider } from '../../components/bitsol-connect/EpicRecordsConnect';
 import {
   Box,
   Card,
@@ -461,9 +464,25 @@ const SettingsPage = () => {
         </Grid>
 
         {/* Epic connection (providers only) */}
-        {user?.role === 'provider' && (
+        {user?.role === 'provider' && !HIDE_BUILT_IN_EPIC && (
           <Grid item xs={12} md={6}>
             <EpicConnectionCard />
+          </Grid>
+        )}
+
+        {/* Bitsol Connect: the provider's Epic sign-in. This page's address is the clinician app's redirect URI. */}
+        {user?.role === 'provider' && (
+          <Grid item xs={12} md={6}>
+            <Card>
+              <CardContent>
+                <Typography variant="h6" sx={{ fontWeight: 700, mb: 2 }}>
+                  Epic (Bitsol Connect)
+                </Typography>
+                <BitsolConnectProvider>
+                  <ClinicianSignIn />
+                </BitsolConnectProvider>
+              </CardContent>
+            </Card>
           </Grid>
         )}
 
