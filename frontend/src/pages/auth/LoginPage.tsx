@@ -35,14 +35,6 @@ import { APP_NAME } from '../../utils/constants';
 
 const PASSWORD_RESET_SUCCESS_KEY = 'passwordResetSuccess';
 
-// Matches backend seed (prisma/seed.ts)
-const DEMO_PASSWORD = 'Password123!';
-const DEMO_USERS = [
-  { email: 'patient1@example.com', labelKey: 'auth.patientDemo', icon: '👤' },
-  { email: 'provider1@example.com', labelKey: 'auth.providerDemo', icon: '👨‍⚕️' },
-  { email: 'admin@example.com', labelKey: 'auth.adminDemo', icon: '⚙️' },
-] as const;
-
 const LoginPage = () => {
   const { t } = useTranslation();
   const [email, setEmail] = useState('');
@@ -54,12 +46,6 @@ const LoginPage = () => {
   const [loading, setLoading] = useState(false);
   const dispatch = useDispatch();
   const navigate = useNavigate();
-
-  const fillDemoCredentials = (demoEmail: string) => {
-    setEmail(demoEmail);
-    setPassword(DEMO_PASSWORD);
-    setError(null);
-  };
 
   useEffect(() => {
     if (sessionStorage.getItem(PASSWORD_RESET_SUCCESS_KEY)) {
@@ -337,50 +323,6 @@ const LoginPage = () => {
               </Box>
             )}
 
-            {step === 'credentials' && (
-            <Box
-              sx={{
-                mt: 3,
-                p: 2.5,
-                bgcolor: alpha('#2563eb', 0.1),
-                borderRadius: 3,
-                border: `1px solid ${alpha('#2563eb', 0.2)}`,
-              }}
-            >
-              <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1.5, color: 'primary.main' }}>
-                {t('auth.demoCredentials')}
-              </Typography>         
-              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
-                {DEMO_USERS.map(({ email: demoEmail, labelKey, icon }) => (
-                  <Button
-                    key={demoEmail}
-                    type="button"
-                    fullWidth
-                    variant="outlined"
-                    size="small"
-                    onClick={() => fillDemoCredentials(demoEmail)}
-                    disabled={loading}
-                    sx={{
-                      justifyContent: 'flex-start',
-                      textTransform: 'none',
-                      py: 1,
-                      borderColor: alpha('#2563eb', 0.3),
-                      color: 'primary.main',
-                      '&:hover': {
-                        borderColor: 'primary.main',
-                        bgcolor: alpha('#2563eb', 0.08),
-                      },
-                    }}
-                  >
-                    <Box component="span" sx={{ mr: 1 }}>
-                      {icon}
-                    </Box>
-                    {t(labelKey, { email: demoEmail })}
-                  </Button>
-                ))}
-              </Box>
-            </Box>
-            )}
           </CardContent>
         </Card>
       </Container>
