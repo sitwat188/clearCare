@@ -100,7 +100,23 @@ clearCare+/
    cd clearCare+
    ```
 
-2. **Install dependencies**
+2. **Log in to GitHub Packages (once per machine)**
+
+   The frontend uses private `@bitsol-ai` packages from GitHub Packages. `frontend/.npmrc` only says where they
+   live; your login stays in your own user `~/.npmrc`, never in the repo.
+
+   1. Create a **classic** personal access token at https://github.com/settings/tokens with only the
+      `read:packages` scope (fine-grained tokens do not work with GitHub Packages). If the Bitsol-AI organization
+      uses SSO, click **Configure SSO → Authorize** for Bitsol-AI next to the token.
+   2. Log in with it (username: your GitHub username; password: the token):
+      ```bash
+      npm login --registry=https://npm.pkg.github.com --scope=@bitsol-ai
+      ```
+   3. Check: `npm view @bitsol-ai/connect-react version` prints a version number.
+
+   When the token expires, create a new one and run `npm login` again. Never commit a token.
+
+3. **Install dependencies**
 
    Frontend:
    ```bash
@@ -114,7 +130,7 @@ clearCare+/
    yarn install
    ```
 
-3. **Environment Configuration**
+4. **Environment Configuration**
 
    Create environment files:
 
@@ -162,7 +178,7 @@ clearCare+/
    VITE_OAUTH_CLIENT_ID=your_client_id
    ```
 
-4. **Database Setup**
+5. **Database Setup**
 
    ```bash
    # Create PostgreSQL database
@@ -175,7 +191,7 @@ clearCare+/
    yarn prisma migrate dev
    ```
 
-5. **Start Development Servers**
+6. **Start Development Servers**
 
    **Backend** (Terminal 1):
    ```bash
